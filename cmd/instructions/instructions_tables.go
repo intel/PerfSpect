@@ -103,7 +103,8 @@ var tableDefinitions = map[string]table.TableDefinition{
 		ScriptNames: []string{
 			script.HotCodeAnnotateScriptName,
 		},
-		FieldsFunc: collectionInfoTableValues,
+		FieldsFunc:   collectionInfoTableValues,
+		InsightsFunc: collectionInfoInsights,
 	},
 }
 
@@ -140,6 +141,20 @@ func samplingTableInsights(outputs map[string]script.ScriptOutput, _ table.Table
 	return []table.Insight{{
 		Recommendation: "Re-run on a host with precise sampling (PEBS), such as bare metal or a VM that exposes PEBS, before acting on SPILL%.",
 		Justification:  fmt.Sprintf("Sampling used %s, which is %s. %s", result.PerfEvent, p.Label, p.Impact),
+	}}
+}
+
+// collectionInfoInsights flags a target without objdump, which empties every analysis
+// table while the collection itself appears to have succeeded.
+func collectionInfoInsights(outputs map[string]script.ScriptOutput, _ table.TableValues) []table.Insight {
+	if !analyze(outputs).ObjdumpMissing {
+		return nil
+	}
+	return []table.Insight{{
+		Recommendation: "Install binutils (objdump) on the target and re-run.",
+		Justification: "perf annotate disassembles with objdump, which was not found on the " +
+			"target, so no hot symbol could be annotated and the register pressure and APX " +
+			"results are empty.",
 	}}
 }
 
@@ -288,6 +303,9 @@ func collectionInfoTableValues(outputs map[string]script.ScriptOutput) []table.F
 			// JVMTI agent was not loaded at launch. Say so, because the run otherwise
 			// looks like a successful one that simply found no JIT code.
 			jitNote = "perf inject --jit failed; JIT-compiled code was not analyzed"
+		case jitSeen > 0 && jitOK == 0 && result.ObjdumpMissing:
+			jitNote = fmt.Sprintf("%d JIT methods were found but none could be annotated: "+
+				"objdump was not found on the target. Install binutils and re-run.", jitSeen)
 		case jitSeen > 0 && jitOK == 0 && result.Symfs != "":
 			// --jit and --symfs conflict: --symfs prefixes every lookup with its root, so
 			// the JIT images outside it are never found, yet the run otherwise looks fine.

@@ -19,6 +19,7 @@ const (
 	sectionUnresolved     = "unresolved"
 	sectionJITInject      = "jit_inject"
 	sectionSymfs          = "symfs"
+	sectionObjdumpMissing = "objdump_missing"
 )
 
 // AnalyzedSymbol pairs a hot symbol with its register-pressure profile and APX signals.
@@ -52,6 +53,9 @@ type Result struct {
 	// folding the runtime's jitdump into the recording succeeded. Nil when --jit was
 	// not used.
 	JITInjected *bool
+	// ObjdumpMissing reports that the target had no objdump, which perf annotate needs to
+	// disassemble anything, so every symbol came back empty regardless of its binary.
+	ObjdumpMissing bool
 }
 
 // UnannotatedDSOs lists the distinct DSOs that could not be annotated, with the share of
@@ -64,7 +68,13 @@ func (r Result) UnannotatedDSOs() []DSOWeight {
 	}
 	out := make([]DSOWeight, 0, len(byDSO))
 	for dso, pct := range byDSO {
-		out = append(out, DSOWeight{DSO: dso, HotPct: pct, Reason: classifyDSO(dso)})
+		reason := classifyDSO(dso)
+		// Without objdump nothing on disk could be disassembled, so "rebuild with -g"
+		// would send the user after a problem they do not have.
+		if r.ObjdumpMissing && reason == ReasonStripped {
+			reason = ReasonNoObjdump
+		}
+		out = append(out, DSOWeight{DSO: dso, HotPct: pct, Reason: reason})
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].HotPct != out[j].HotPct {
@@ -101,6 +111,9 @@ const (
 	ReasonPseudoDSO UnannotatableReason = "pseudo-dso"
 	// ReasonUnknown is a mapping perf could not attribute at all.
 	ReasonUnknown UnannotatableReason = "unknown"
+	// ReasonNoObjdump is an on-disk binary that could not be disassembled because the
+	// target has no objdump.
+	ReasonNoObjdump UnannotatableReason = "no-objdump"
 )
 
 // Advice returns the remedy that applies to this reason, or "" when none does.
@@ -114,6 +127,8 @@ func (r UnannotatableReason) Advice() string {
 		return "pass --kernel, and provide a vmlinux with debug info"
 	case ReasonPseudoDSO:
 		return "kernel-provided mapping with no on-disk image; normally safe to ignore"
+	case ReasonNoObjdump:
+		return "objdump not found on the target; install binutils"
 	default:
 		return ""
 	}
@@ -176,6 +191,7 @@ func Analyze(scriptStdout string, maxHot int) (Result, error) {
 		injected := strings.TrimSpace(status) == "ok"
 		result.JITInjected = &injected
 	}
+	_, result.ObjdumpMissing = sections[sectionObjdumpMissing]
 
 	reported, err := ParseReport(strings.NewReader(sections[sectionPerfReport]))
 	if err != nil {

@@ -322,5 +322,9 @@ func reportSamplingPrecision(_ app.Context, outputs map[string]script.ScriptOutp
 			msg += " (SPILL% is overstated)"
 		}
 	}
+	// Checked last so it leads: without objdump nothing was annotated at all.
+	if result.ObjdumpMissing {
+		msg = "WARNING: objdump not found on target, nothing could be annotated (install binutils); " + msg
+	}
 	return status(t.GetName(), msg)
 }

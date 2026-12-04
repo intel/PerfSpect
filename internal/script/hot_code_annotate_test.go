@@ -172,3 +172,46 @@ func TestHotCodeStrippedDisassembly(t *testing.T) {
 		t.Errorf("output =\n%q\nwant\n%q", out, want)
 	}
 }
+
+// TestHotCodeObjdumpProbe runs the objdump check with and without objdump on PATH. perf
+// annotate fails silently without it, so the section is the only evidence left.
+func TestHotCodeObjdumpProbe(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skipf("bash not available: %v", err)
+	}
+	rendered := GetParameterizedScriptByName(HotCodeAnnotateScriptName, map[string]string{
+		"Duration": "1", "Frequency": "1", "PIDs": "", "TopSymbols": "1", "Jobs": "1",
+		"IncludeKernel": "false", "JIT": "false", "Symfs": "",
+	}).ScriptTemplate
+	const start = `if ! command -v objdump`
+	a := strings.Index(rendered, start)
+	b := strings.Index(rendered[a+1:], "\nfi\n")
+	if a < 0 || b < 0 {
+		t.Fatal("objdump probe not found in rendered script")
+	}
+	probe := rendered[a : a+1+b+len("\nfi\n")]
+
+	for _, tc := range []struct {
+		name        string
+		withObjdump bool
+	}{{"objdump missing", false}, {"objdump present", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tc.withObjdump {
+				if err := os.WriteFile(filepath.Join(dir, "objdump"), []byte("#!/bin/sh\n"), 0o700); err != nil { // #nosec G306
+					t.Fatal(err)
+				}
+			}
+			cmd := exec.Command(bash, "-c", probe) // #nosec G204
+			cmd.Env = []string{"PATH=" + dir}
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("probe failed: %v\n%s", err, out)
+			}
+			if got := strings.Contains(string(out), "########## objdump_missing ##########"); got == tc.withObjdump {
+				t.Errorf("section emitted = %v, want %v; output %q", got, !tc.withObjdump, out)
+			}
+		})
+	}
+}

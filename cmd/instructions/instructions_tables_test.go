@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"perfspect/internal/script"
+	"perfspect/internal/table"
 )
 
 // TestAPXEstimateWithNothingAnalyzable covers a collection with no annotatable symbols
@@ -109,5 +110,44 @@ func TestAPXEstimateWithheldWithoutPreciseSampling(t *testing.T) {
 				t.Errorf("withheld = %v, want %v (fields %+v)", got, tc.withheld, fields)
 			}
 		})
+	}
+}
+
+// TestObjdumpMissingReported checks that a target without objdump is named as the cause
+// in the JIT note and the Insights, rather than left to look like stripped binaries.
+func TestObjdumpMissingReported(t *testing.T) {
+	stdout := strings.Join([]string{
+		"########## perf_event ##########", "cycles:u",
+		"########## objdump_missing ##########", "objdump not found",
+		"########## jit_inject ##########", "ok",
+		"########## perf_report ##########",
+		" 99.91% |java|jitted-11880-397.so|[.] Spill.spill(long)",
+		"########## annotate_0 ##########", "sym=Spill.spill(long)", "dso=jitted-11880-397.so", "",
+	}, "\n")
+	outputs := map[string]script.ScriptOutput{script.HotCodeAnnotateScriptName: {Stdout: stdout}}
+
+	var jitNote, unannotatable string
+	for _, f := range collectionInfoTableValues(outputs) {
+		switch f.Name {
+		case "JIT Analysis":
+			jitNote = f.Values[0]
+		case "Unannotatable Binaries":
+			unannotatable = f.Values[0]
+		}
+	}
+	if !strings.Contains(jitNote, "objdump was not found") {
+		t.Errorf("JIT Analysis = %q, want it to name the missing objdump", jitNote)
+	}
+	if strings.Contains(unannotatable, "-g") || !strings.Contains(unannotatable, "install binutils") {
+		t.Errorf("Unannotatable Binaries = %q, want binutils advice instead of -g", unannotatable)
+	}
+	if insights := collectionInfoInsights(outputs, table.TableValues{}); len(insights) != 1 {
+		t.Errorf("got %d insights, want 1 naming the missing objdump", len(insights))
+	}
+
+	clean := map[string]script.ScriptOutput{script.HotCodeAnnotateScriptName: {
+		Stdout: strings.Replace(stdout, "########## objdump_missing ##########\nobjdump not found\n", "", 1)}}
+	if insights := collectionInfoInsights(clean, table.TableValues{}); len(insights) != 0 {
+		t.Errorf("got %d insights, want none when objdump is present", len(insights))
 	}
 }

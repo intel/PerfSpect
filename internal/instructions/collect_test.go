@@ -470,3 +470,55 @@ func TestJITBrokenBySymfs(t *testing.T) {
 		t.Errorf("JITMethods analyzed = %d, want 1", analyzed)
 	}
 }
+
+// TestObjdumpMissing reproduces a stock Ubuntu cloud image: perf resolves every symbol,
+// but annotate prints nothing because there is no objdump to disassemble with.
+func TestObjdumpMissing(t *testing.T) {
+	body := func(objdumpMissing bool) string {
+		lines := []string{"########## perf_event ##########", "cycles:u"}
+		if objdumpMissing {
+			lines = append(lines, "########## objdump_missing ##########", "objdump not found")
+		}
+		lines = append(lines,
+			"########## jit_inject ##########", "ok",
+			"########## perf_report ##########",
+			" 99.91% |java|jitted-11880-397.so|[.] Spill.spill(long)",
+			" 0.06%  |java|[vdso]|[.] __vdso_clock_gettime",
+			"########## unresolved ##########", "0.06\t[vdso]\t__vdso_clock_gettime",
+			"########## annotate_0 ##########", "sym=Spill.spill(long)", "dso=jitted-11880-397.so", "")
+		return strings.Join(lines, "\n")
+	}
+	reasons := func(r Result) map[string]UnannotatableReason {
+		out := map[string]UnannotatableReason{}
+		for _, d := range r.UnannotatedDSOs() {
+			out[d.DSO] = d.Reason
+		}
+		return out
+	}
+
+	r, err := Analyze(body(true), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.ObjdumpMissing {
+		t.Fatal("ObjdumpMissing = false, want true when the section is present")
+	}
+	got := reasons(r)
+	if got["jitted-11880-397.so"] != ReasonNoObjdump {
+		t.Errorf("jitted image reason = %v, want ReasonNoObjdump, not advice to rebuild with -g", got["jitted-11880-397.so"])
+	}
+	if got["[vdso]"] != ReasonPseudoDSO {
+		t.Errorf("[vdso] reason = %v, want ReasonPseudoDSO: it has no image either way", got["[vdso]"])
+	}
+
+	r, err = Analyze(body(false), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.ObjdumpMissing {
+		t.Error("ObjdumpMissing = true, want false without the section")
+	}
+	if got := reasons(r)["jitted-11880-397.so"]; got != ReasonStripped {
+		t.Errorf("reason = %v, want ReasonStripped when objdump is present", got)
+	}
+}

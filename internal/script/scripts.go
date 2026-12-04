@@ -2196,6 +2196,13 @@ if type -P -a perf >/dev/null 2>&1; then
     done
 fi
 
+# perf annotate disassembles with objdump, and without it prints nothing on stdout, so
+# every symbol would look unannotatable. Stock Ubuntu cloud images do not ship binutils.
+if ! command -v objdump >/dev/null 2>&1; then
+    echo "########## objdump_missing ##########"
+    echo "objdump not found"
+fi
+
 PERF_EVENT_PARANOID=$( cat /proc/sys/kernel/perf_event_paranoid )
 echo -1 >/proc/sys/kernel/perf_event_paranoid
 KPTR_RESTRICT=$( cat /proc/sys/kernel/kptr_restrict )
