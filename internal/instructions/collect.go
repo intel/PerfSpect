@@ -35,11 +35,16 @@ type AnalyzedSymbol struct {
 type Result struct {
 	// PerfEvent is the sampling event actually used, after precise-IP fallback.
 	PerfEvent string
+	// PreciseIP is the precision perf recorded PerfEvent with; see Precision.
+	PreciseIP int
 	// Analyzed holds the symbols that could be annotated, ranked by GlobalStackPct.
 	Analyzed []AnalyzedSymbol
 	// Unannotated holds symbols that were hot enough to select but produced no
 	// disassembly, almost always because their binary is stripped.
 	Unannotated []Symbol
+	// Stripped holds stripped binaries classified from their sampled instructions, one
+	// per (comm, DSO), ranked by GlobalStackPct.
+	Stripped []StrippedBinary
 	// Symfs is the filesystem root perf was told to resolve binaries under, empty if
 	// --symfs was not used.
 	Symfs string
@@ -165,6 +170,7 @@ func Analyze(scriptStdout string, maxHot int) (Result, error) {
 
 	var result Result
 	result.PerfEvent = strings.TrimSpace(sections[sectionPerfEvent])
+	result.PreciseIP = parsePreciseIP(sections, result.PerfEvent)
 	result.Symfs = strings.TrimSpace(sections[sectionSymfs])
 	if status, ok := sections[sectionJITInject]; ok {
 		injected := strings.TrimSpace(status) == "ok"
@@ -245,6 +251,19 @@ func Analyze(scriptStdout string, maxHot int) (Result, error) {
 		}
 		return a.Name < b.Name
 	})
+	// Stripped samples that matched a disassembled instruction are analyzed, not lost.
+	stripped, matched := analyzeStripped(reported, parseStripped(sections), maxHot)
+	result.Stripped = stripped
+	if len(matched) > 0 {
+		kept := result.Unannotated[:0]
+		for _, s := range result.Unannotated {
+			if !matched[[2]string{s.DSO, s.Name}] {
+				kept = append(kept, s)
+			}
+		}
+		result.Unannotated = kept
+	}
+
 	sort.Slice(result.Unannotated, func(i, j int) bool {
 		if result.Unannotated[i].HotPct != result.Unannotated[j].HotPct {
 			return result.Unannotated[i].HotPct > result.Unannotated[j].HotPct

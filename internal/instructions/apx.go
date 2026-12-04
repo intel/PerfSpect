@@ -274,21 +274,21 @@ const (
 	apxLiftMax     = 1.35
 	// Assumed register-file utilization when no symbol reported a usable count.
 	apxDefaultUtilRatio = 0.50
-	// Register file sizes without and with APX.
+	// Legacy GP register file size. Code already using APX is not modeled.
 	apxBaseGPRegisters = 16
-	apxEGPRRegisters   = 32
 )
 
 // APXEstimate projects what Intel APX might recover from the profiled code. It is a model
 // scaling observed GP spill traffic by assumed coefficients, not validated on APX hardware:
 // read it as whether a workload is worth investigating, not as a predicted speedup.
 type APXEstimate struct {
-	// MaxGPRegisters is the register file the profiled code currently targets: 32 if it
-	// already uses r16-r31, otherwise 16.
+	// MaxGPRegisters is the register file the modeled code targets. APX code is left
+	// out, so this is always 16.
 	MaxGPRegisters int
-	// AlreadyUsesAPX reports whether the hot code references extended registers, in which
-	// case there is no doubling left to gain.
+	// AlreadyUsesAPX reports whether some hot code references r16-r31. That code has no
+	// doubling left to gain, so it is counted in SymbolsAPX and left out of the estimate.
 	AlreadyUsesAPX bool
+	SymbolsAPX     int
 
 	// GPStackPct is the share of total profile weight spent on GP spill and reload.
 	// It is the ceiling the model works from.
@@ -317,6 +317,25 @@ type APXEstimate struct {
 	SymbolsSkipped  int
 }
 
+// APXPopulation returns the analyzed symbols plus the stripped binaries, the population
+// the APX model runs over. Stripped rows carry no NDD, CCMP or PUSH2 signals, because a
+// pool of sampled instructions has no sequence, and no register count (-1).
+func (r Result) APXPopulation() []AnalyzedSymbol {
+	out := make([]AnalyzedSymbol, 0, len(r.Analyzed)+len(r.Stripped))
+	out = append(out, r.Analyzed...)
+	for _, s := range r.Stripped {
+		p := s.Pressure
+		p.GPRegsUsed = -1
+		out = append(out, AnalyzedSymbol{
+			Symbol:         Symbol{Name: s.DSO, DSO: s.DSO, Comm: s.Comm, HotPct: s.HotPct},
+			Pressure:       p,
+			APX:            APXSignals{UsesEGPR: s.UsesEGPR},
+			GlobalStackPct: s.GlobalStackPct,
+		})
+	}
+	return out
+}
+
 // EstimateAPX applies the benefit model across the analyzed symbols.
 func EstimateAPX(symbols []AnalyzedSymbol) APXEstimate {
 	var (
@@ -327,14 +346,16 @@ func EstimateAPX(symbols []AnalyzedSymbol) APXEstimate {
 	est.MaxGPRegisters = apxBaseGPRegisters
 
 	for _, s := range symbols {
+		if s.APX.UsesEGPR {
+			est.AlreadyUsesAPX = true
+			est.SymbolsAPX++
+			continue
+		}
 		if s.HotPct < APXMinSamplePct {
 			est.SymbolsSkipped++
 			continue
 		}
 		est.SymbolsIncluded++
-		if s.APX.UsesEGPR {
-			est.AlreadyUsesAPX = true
-		}
 
 		gpGstkI := s.HotPct * s.Pressure.GPPct / 100
 		gpGstk += gpGstkI
@@ -349,10 +370,6 @@ func EstimateAPX(symbols []AnalyzedSymbol) APXEstimate {
 			weightedGPSum += gpGstkI * float64(s.Pressure.GPRegsUsed)
 			gpGstkWeight += gpGstkI
 		}
-	}
-
-	if est.AlreadyUsesAPX {
-		est.MaxGPRegisters = apxEGPRRegisters
 	}
 
 	utilRatio := apxDefaultUtilRatio

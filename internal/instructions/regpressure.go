@@ -78,13 +78,7 @@ func analyzeInstructions(insns []Instruction, maxHot int) (RegPressure, APXSigna
 	apx := newAPXState()
 
 	var (
-		annTotal  float64
-		stackTot  float64
-		spillTot  float64
-		reloadTot float64
-		gpTot     float64
-		simdTot   float64
-		unkTot    float64
+		tally     stackTally
 		insnCount int
 	)
 	gpSeen := make(map[string]struct{})
@@ -136,79 +130,93 @@ func analyzeInstructions(insns []Instruction, maxHot int) (RegPressure, APXSigna
 		}
 
 		w := in.Pct
-		annTotal += w
 		insnCount++
 		collectRegs(text, useRBP, gpSeen, simdSeen)
 		apx.observe(text, mn, w, in.Addr, in.HasAddr)
 
-		// Spills and reloads target the stack frame. Heap and global accesses are ordinary
-		// data traffic, so only stack-relative instructions are classified below.
-		if !hasStackMem(text, useRBP) {
-			continue
-		}
-
-		dir := memDir(text, useRBP)
-		simd := isSIMD(text)
-		gp := hasGPReg(text, dir)
-
-		switch {
-		case isRMW(mn) && dir != memNone:
-			// Read-modify-write: one instruction, both a reload and a spill.
-			stackTot += w * 2
-			spillTot += w
-			reloadTot += w
-			if simd {
-				simdTot += w * 2
-			} else if gp {
-				gpTot += w * 2
-			}
-		case dir == memStore:
-			stackTot += w
-			spillTot += w
-			if simd {
-				simdTot += w
-			} else if gp {
-				gpTot += w
-			}
-		case dir == memLoad:
-			stackTot += w
-			reloadTot += w
-			if simd {
-				simdTot += w
-			} else if gp {
-				gpTot += w
-			}
-		default:
-			stackTot += w
-			unkTot += w
-		}
-
-		if maxHot > 0 {
+		if tally.add(text, mn, w, useRBP) && maxHot > 0 {
 			hotWeight[HotInstruction{Mnemonic: mn, Text: text}] += w
 		}
 	}
 
-	base := annTotal
+	p := tally.pressure()
+	p.GPRegsUsed = len(gpSeen)
+	p.SIMDRegsUsed = len(simdSeen)
+	p.InsnCount = insnCount
+	p.UsesFramePointer = useRBP
+	if maxHot > 0 {
+		p.HotInstructions = rankHot(hotWeight, tally.total, maxHot)
+	}
+	return p, apx.signals(tally.total, insnCount)
+}
+
+// stackTally accumulates instruction weight, split by stack-memory direction and register
+// class. Its shares are relative to the total weight added.
+type stackTally struct {
+	total, stack, spill, reload, gp, simd, unk float64
+}
+
+// add folds in one instruction of weight w and reports whether it touched the stack frame.
+func (t *stackTally) add(text, mn string, w float64, useRBP bool) bool {
+	t.total += w
+	// Spills and reloads target the stack frame. Heap and global accesses are ordinary
+	// data traffic, so only stack-relative instructions are classified below.
+	if !hasStackMem(text, useRBP) {
+		return false
+	}
+
+	dir := memDir(text, useRBP)
+	simd := isSIMD(text)
+	gp := hasGPReg(text, dir)
+
+	switch {
+	case isRMW(mn) && dir != memNone:
+		// Read-modify-write: one instruction, both a reload and a spill.
+		t.stack += w * 2
+		t.spill += w
+		t.reload += w
+		if simd {
+			t.simd += w * 2
+		} else if gp {
+			t.gp += w * 2
+		}
+	case dir == memStore:
+		t.stack += w
+		t.spill += w
+		if simd {
+			t.simd += w
+		} else if gp {
+			t.gp += w
+		}
+	case dir == memLoad:
+		t.stack += w
+		t.reload += w
+		if simd {
+			t.simd += w
+		} else if gp {
+			t.gp += w
+		}
+	default:
+		t.stack += w
+		t.unk += w
+	}
+	return true
+}
+
+// pressure converts the tally into shares of its total weight.
+func (t stackTally) pressure() RegPressure {
+	base := t.total
 	if base <= 0 {
 		base = 1
 	}
-
-	p := RegPressure{
-		StackPct:         stackTot / base * 100,
-		SpillPct:         spillTot / base * 100,
-		ReloadPct:        reloadTot / base * 100,
-		GPPct:            gpTot / base * 100,
-		SIMDPct:          simdTot / base * 100,
-		UnknownPct:       unkTot / base * 100,
-		GPRegsUsed:       len(gpSeen),
-		SIMDRegsUsed:     len(simdSeen),
-		InsnCount:        insnCount,
-		UsesFramePointer: useRBP,
+	return RegPressure{
+		StackPct:   t.stack / base * 100,
+		SpillPct:   t.spill / base * 100,
+		ReloadPct:  t.reload / base * 100,
+		GPPct:      t.gp / base * 100,
+		SIMDPct:    t.simd / base * 100,
+		UnknownPct: t.unk / base * 100,
 	}
-	if maxHot > 0 {
-		p.HotInstructions = rankHot(hotWeight, annTotal, maxHot)
-	}
-	return p, apx.signals(annTotal, insnCount)
 }
 
 // rankHot returns the heaviest instructions, descending by weight, with percentages

@@ -77,3 +77,37 @@ func TestAPXEstimatePopulatedWhenSymbolsExist(t *testing.T) {
 		}
 	}
 }
+
+// TestAPXEstimateWithheldWithoutPreciseSampling covers precise_ip=0: the spill costs are
+// noise, so no number is shown. Skid (precise_ip=1) is biased but bounded, so it stays.
+func TestAPXEstimateWithheldWithoutPreciseSampling(t *testing.T) {
+	annotated := strings.Join([]string{
+		"########## perf_report ##########",
+		" 50.00% |prog|prog|[.] hot",
+		"########## annotate_0 ##########",
+		"sym=hot",
+		"dso=prog",
+		"   50.00 :   1004:   mov    %rax,-0x8(%rsp)",
+		"   50.00 :   1008:   mov    -0x8(%rsp),%rbx",
+		"",
+	}, "\n")
+	for _, tc := range []struct {
+		name     string
+		header   string
+		withheld bool
+	}{
+		{"recorded precise_ip 0", "########## perf_event ##########\ncycles:u\n########## precise_ip ##########\n\n", true},
+		{"older collection, plain event", "########## perf_event ##########\ncycles:u\n", true},
+		{"skid is still estimated", "########## perf_event ##########\ncycles:up\n########## precise_ip ##########\n1\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fields := apxEstimateTableValues(map[string]script.ScriptOutput{
+				script.HotCodeAnnotateScriptName: {Stdout: tc.header + annotated},
+			})
+			got := len(fields) == 1 && strings.Contains(fields[0].Values[0], "not precise")
+			if got != tc.withheld {
+				t.Errorf("withheld = %v, want %v (fields %+v)", got, tc.withheld, fields)
+			}
+		})
+	}
+}

@@ -17,16 +17,20 @@ import (
 
 // instruction analysis table names
 const (
+	SamplingTableName            = "Sampling Precision"
 	RegisterPressureTableName    = "Register Pressure"
 	RegisterPressureBySymbolName = "Register Pressure by Symbol"
+	RegisterPressureStrippedName = "Register Pressure (Stripped Binaries)"
 	APXEstimateTableName         = "APX Benefit Estimate"
 	CollectionInfoTableName      = "Instruction Analysis Collection"
 )
 
 // Menu labels
 const (
+	SamplingMenuLabel                 = "Sampling Precision"
 	RegisterPressureMenuLabel         = "Register Pressure"
 	RegisterPressureBySymbolMenuLabel = "Register Pressure by Symbol"
+	RegisterPressureStrippedMenuLabel = "Stripped Binaries"
 	APXEstimateMenuLabel              = "APX Benefit Estimate"
 )
 
@@ -39,6 +43,16 @@ const hotInstructionsPerSymbol = 5
 const maxUnannotatedListed = 15
 
 var tableDefinitions = map[string]table.TableDefinition{
+	SamplingTableName: {
+		Name:          SamplingTableName,
+		MenuLabel:     SamplingMenuLabel,
+		Architectures: []string{cpus.X86Architecture},
+		ScriptNames: []string{
+			script.HotCodeAnnotateScriptName,
+		},
+		FieldsFunc:   samplingTableValues,
+		InsightsFunc: samplingTableInsights,
+	},
 	RegisterPressureTableName: {
 		Name:          RegisterPressureTableName,
 		MenuLabel:     RegisterPressureMenuLabel,
@@ -47,8 +61,8 @@ var tableDefinitions = map[string]table.TableDefinition{
 		ScriptNames: []string{
 			script.HotCodeAnnotateScriptName,
 		},
-		NoDataFound: "No annotatable hot symbols were found. If the profiled binaries are " +
-			"stripped, rebuild them with symbols or install their debug symbol packages.",
+		NoDataFound: "No annotatable hot symbols were found. Stripped binaries are analyzed " +
+			"per process in the stripped binaries table instead.",
 		FieldsFunc: registerPressureTableValues,
 	},
 	RegisterPressureBySymbolName: {
@@ -61,6 +75,17 @@ var tableDefinitions = map[string]table.TableDefinition{
 		},
 		NoDataFound: "No annotatable hot symbols were found.",
 		FieldsFunc:  registerPressureBySymbolTableValues,
+	},
+	RegisterPressureStrippedName: {
+		Name:          RegisterPressureStrippedName,
+		MenuLabel:     RegisterPressureStrippedMenuLabel,
+		HasRows:       true,
+		Architectures: []string{cpus.X86Architecture},
+		ScriptNames: []string{
+			script.HotCodeAnnotateScriptName,
+		},
+		NoDataFound: "No stripped binaries were found in the hot code.",
+		FieldsFunc:  registerPressureStrippedTableValues,
 	},
 	APXEstimateTableName: {
 		Name:          APXEstimateTableName,
@@ -91,6 +116,31 @@ func analyze(outputs map[string]script.ScriptOutput) instructions.Result {
 		return instructions.Result{}
 	}
 	return result
+}
+
+// samplingTableValues reports how precisely samples were attributed to instructions. It
+// comes first because it decides whether the spill shares that follow can be trusted.
+func samplingTableValues(outputs map[string]script.ScriptOutput) []table.Field {
+	result := analyze(outputs)
+	p := result.Precision()
+	return []table.Field{
+		{Name: "Sampling Event", Values: []string{result.PerfEvent}},
+		{Name: "Precision", Description: "perf's precise_ip for the sampling event: 2 is exact, 1 lands one instruction late, 0 is not precise", Values: []string{p.Label}},
+		{Name: "Impact", Values: []string{p.Impact}},
+	}
+}
+
+// samplingTableInsights flags imprecise sampling in the report's Insights table.
+func samplingTableInsights(outputs map[string]script.ScriptOutput, _ table.TableValues) []table.Insight {
+	result := analyze(outputs)
+	p := result.Precision()
+	if p.Trustworthy {
+		return nil
+	}
+	return []table.Insight{{
+		Recommendation: "Re-run on a host with precise sampling (PEBS), such as bare metal or a VM that exposes PEBS, before acting on SPILL%.",
+		Justification:  fmt.Sprintf("Sampling used %s, which is %s. %s", result.PerfEvent, p.Label, p.Impact),
+	}}
 }
 
 // registerPressureTableValues renders one row per annotated symbol, ordered by GSTK%
@@ -139,6 +189,50 @@ func registerPressureTableValues(outputs map[string]script.ScriptOutput) []table
 		{Name: "SIMD Regs", Description: "distinct vector registers referenced in this symbol", Values: simdRegs},
 		{Name: "Instructions", Description: "instructions considered, excluding headers and stack-canary traffic", Values: insnCount},
 		{Name: "Hot Stack Instructions", Description: "heaviest stack-memory instructions in this symbol", Values: hotInsns},
+	}
+}
+
+// registerPressureStrippedTableValues renders one row per process and stripped binary.
+// With no symbols, each row pools every sampled instruction in that binary.
+func registerPressureStrippedTableValues(outputs map[string]script.ScriptOutput) []table.Field {
+	result := analyze(outputs)
+
+	var (
+		gstk, hot, stack, spill, reload []string
+		gp, simd, unknown, tier         []string
+		comm, dso, insnCount, hotInsns  []string
+	)
+	for _, s := range result.Stripped {
+		p := s.Pressure
+		gstk = append(gstk, pct(s.GlobalStackPct))
+		hot = append(hot, pct(s.HotPct))
+		stack = append(stack, pct(p.StackPct))
+		spill = append(spill, pct(p.SpillPct))
+		reload = append(reload, pct(p.ReloadPct))
+		gp = append(gp, pct(p.GPPct))
+		simd = append(simd, pct(p.SIMDPct))
+		unknown = append(unknown, pct(p.UnknownPct))
+		tier = append(tier, p.Tier())
+		comm = append(comm, s.Comm)
+		dso = append(dso, s.DSO)
+		insnCount = append(insnCount, strconv.Itoa(p.InsnCount))
+		hotInsns = append(hotInsns, formatHotInstructions(p.HotInstructions))
+	}
+
+	return []table.Field{
+		{Name: "GSTK%", Description: "share of total profile weight this binary spends on stack-memory instructions in this process (HOT% x STACK% / 100)", Values: gstk},
+		{Name: "HOT%", Description: "share of all profile samples matched to an instruction in this binary, in this process", Values: hot},
+		{Name: "STACK%", Description: "share of this row's weight on stack-memory instructions; read-modify-write counts twice, so this can exceed 100%", Values: stack},
+		{Name: "SPILL%", Description: "share of this row's weight storing registers to the frame", Values: spill},
+		{Name: "RELD%", Description: "share of this row's weight loading registers back from the frame", Values: reload},
+		{Name: "GP%", Description: "portion of stack traffic attributed to general-purpose registers", Values: gp},
+		{Name: "SIMD%", Description: "portion of stack traffic attributed to vector registers", Values: simd},
+		{Name: "UNK%", Description: "stack traffic whose direction could not be determined", Values: unknown},
+		{Name: "PRES", Description: fmt.Sprintf("pressure tier: HIGH >= %.0f%% STACK, MED >= %.0f%%, else LOW", instructions.TierHighThreshold, instructions.TierMedThreshold), Values: tier},
+		{Name: "Process", Description: "command name (comm) of the sampled process", Values: comm},
+		{Name: "DSO", Description: "stripped binary the samples landed in", Values: dso},
+		{Name: "Instructions", Description: "distinct sampled instructions classified", Values: insnCount},
+		{Name: "Hot Stack Instructions", Description: "heaviest stack-memory instructions in this binary", Values: hotInsns},
 	}
 }
 
@@ -217,8 +311,10 @@ func collectionInfoTableValues(outputs map[string]script.ScriptOutput) []table.F
 
 	return []table.Field{
 		{Name: "Sampling Event", Values: []string{result.PerfEvent}},
+		{Name: "Sampling Precision", Description: "how exactly samples were attributed to instructions; see the Sampling Precision table", Values: []string{result.Precision().Label}},
 		{Name: "JIT Analysis", Description: "whether JIT-compiled code was folded into the recording for analysis", Values: []string{jitNote}},
 		{Name: "Symbols Analyzed", Values: []string{strconv.Itoa(len(result.Analyzed))}},
+		{Name: "Stripped Binaries Analyzed", Description: "process and stripped binary pairs classified from their sampled instructions", Values: []string{strconv.Itoa(len(result.Stripped))}},
 		{Name: "Symbols Not Annotatable", Values: []string{strconv.Itoa(len(result.Unannotated))}},
 		{Name: "Unannotatable Binaries", Values: []string{strippedNote}},
 	}
@@ -252,9 +348,21 @@ func formatHotInstructions(hot []instructions.HotInstruction) string {
 func apxEstimateTableValues(outputs map[string]script.ScriptOutput) []table.Field {
 	result := analyze(outputs)
 
+	// Without precise sampling the spill costs the model starts from are noise, and a
+	// headline number gets quoted without its caveat. Withhold it.
+	if result.PreciseIP == 0 {
+		return []table.Field{{
+			Name: "Estimate",
+			Values: []string{"not available: sampling is not precise (no PEBS), so spill " +
+				"costs cannot be attributed to instructions. Re-run on bare metal or a VM " +
+				"that exposes PEBS."},
+		}}
+	}
+
 	// With nothing annotatable the model would report a 0.00% gain, which reads as "APX
 	// would not help" rather than "no data". Say so instead.
-	if len(result.Analyzed) == 0 {
+	population := result.APXPopulation()
+	if len(population) == 0 {
 		return []table.Field{{
 			Name: "Estimate",
 			Values: []string{"not available: no annotatable hot symbols were found, so there " +
@@ -263,13 +371,19 @@ func apxEstimateTableValues(outputs map[string]script.ScriptOutput) []table.Fiel
 		}}
 	}
 
-	e := instructions.EstimateAPX(result.Analyzed)
+	e := instructions.EstimateAPX(population)
+	if e.SymbolsIncluded == 0 && e.SymbolsAPX > 0 {
+		return []table.Field{{
+			Name: "Estimate",
+			Values: []string{fmt.Sprintf("not available: all %d hot symbols already use r16-r31 "+
+				"(APX), so there is no register-file doubling left to project.", e.SymbolsAPX)},
+		}}
+	}
 
 	headline := fmt.Sprintf("%.2f%%", e.RealisticPct)
 	if e.AlreadyUsesAPX {
-		headline = fmt.Sprintf("%.2f%% (note: this code already uses r16-r31, so the "+
-			"register file is not doubling and most of this projection does not apply)",
-			e.RealisticPct)
+		headline = fmt.Sprintf("%.2f%% (covers only code not yet using APX: %d symbols "+
+			"already using r16-r31 are left out)", e.RealisticPct, e.SymbolsAPX)
 	}
 
 	avgRegs := "n/a"
@@ -287,7 +401,7 @@ func apxEstimateTableValues(outputs map[string]script.ScriptOutput) []table.Fiel
 		{Name: "Attribution", Description: "how the realistic estimate splits across features", Values: []string{fmt.Sprintf(
 			"GP registers %.2f%%, NDD %.2f%%, CCMP %.2f%%, PUSH2 %.2f%%",
 			e.GPRContribPct, e.NDDContribPct, e.CCMPContribPct, e.Push2ContribPct)}},
-		{Name: "Symbols Included", Description: fmt.Sprintf("symbols below %.1f%% HOT%% are excluded as too cold to be meaningful", instructions.APXMinSamplePct), Values: []string{fmt.Sprintf("%d (%d excluded)", e.SymbolsIncluded, e.SymbolsSkipped)}},
+		{Name: "Symbols Included", Description: fmt.Sprintf("symbols, and stripped binaries per process, below %.1f%% HOT%% are excluded as too cold to be meaningful; code already using r16-r31 is excluded as it has nothing to gain", instructions.APXMinSamplePct), Values: []string{fmt.Sprintf("%d (%d too cold, %d already using APX)", e.SymbolsIncluded, e.SymbolsSkipped, e.SymbolsAPX)}},
 		{Name: "Caveat", Values: []string{"This is a projection from a heuristic model, not a measurement. " +
 			"Its coefficients are judgement calls inherited from the reference tool and have " +
 			"not been validated on APX hardware with an APX toolchain. Treat it as an " +

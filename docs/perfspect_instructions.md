@@ -7,8 +7,9 @@ Samples the target with perf, then disassembles the hottest symbols and classifi
 instruction. Reports register spill and reload traffic, split by general-purpose versus
 vector registers.
 
-Requires symbols in the profiled binaries. Stripped binaries cannot be annotated and are
-reported as such rather than analyzed.
+Stripped binaries have no symbols to annotate. Their sampled instructions are disassembled
+with objdump and reported per process instead, so they appear in the APX estimate but
+not in the per-symbol tables.
 
 Usage: perfspect instructions [flags]
 

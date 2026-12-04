@@ -14,8 +14,11 @@ import (
 	"strings"
 
 	"perfspect/internal/app"
+	"perfspect/internal/progress"
 	"perfspect/internal/report"
+	"perfspect/internal/script"
 	"perfspect/internal/table"
+	"perfspect/internal/target"
 	"perfspect/internal/util"
 	"perfspect/internal/workflow"
 
@@ -43,8 +46,9 @@ Samples the target with perf, then disassembles the hottest symbols and classifi
 instruction. Reports register spill and reload traffic, split by general-purpose versus
 vector registers.
 
-Requires symbols in the profiled binaries. Stripped binaries cannot be annotated and are
-reported as such rather than analyzed.`,
+Stripped binaries have no symbols to annotate. Their sampled instructions are disassembled
+with objdump and reported per process instead, so they appear in the APX estimate but
+not in the per-symbol tables.`,
 	Example:       strings.Join(examples, "\n"),
 	RunE:          runCmd,
 	PreRunE:       validateFlags,
@@ -86,8 +90,10 @@ const (
 // analysisTables are always reported together. The APX estimate derives from the same
 // per-symbol spill figures as the register-pressure tables, so it is not opt-in.
 var analysisTables = []table.TableDefinition{
+	tableDefinitions[SamplingTableName],
 	tableDefinitions[RegisterPressureTableName],
 	tableDefinitions[RegisterPressureBySymbolName],
+	tableDefinitions[RegisterPressureStrippedName],
 	tableDefinitions[APXEstimateTableName],
 }
 
@@ -269,9 +275,11 @@ func runCmd(cmd *cobra.Command, args []string) error {
 			"JIT":           strconv.FormatBool(flagJIT),
 			"Symfs":         flagSymfs,
 		},
-		Tables:  selectedTables(),
-		Input:   flagInput,
-		Formats: flagFormat,
+		Tables:       selectedTables(),
+		InsightsFunc: insightsTableValues,
+		AdhocFunc:    reportSamplingPrecision,
+		Input:        flagInput,
+		Formats:      flagFormat,
 	}
 
 	// Warn before collecting rather than only in the report: the two are mutually
@@ -286,7 +294,33 @@ func runCmd(cmd *cobra.Command, args []string) error {
 
 	report.RegisterHTMLRenderer(RegisterPressureTableName, registerPressureHTMLRenderer)
 	report.RegisterHTMLRenderer(RegisterPressureBySymbolName, registerPressureHTMLRenderer)
+	report.RegisterHTMLRenderer(RegisterPressureStrippedName, registerPressureHTMLRenderer)
 	report.RegisterHTMLRenderer(CollectionInfoTableName, collectionInfoHTMLRenderer)
 
 	return reportingCommand.Run()
+}
+
+// insightsTableValues gathers the tables' insights, saying so when there are none rather
+// than showing the generic no-data message.
+func insightsTableValues(allTableValues []table.TableValues, outputs map[string]script.ScriptOutput) table.TableValues {
+	tv := workflow.DefaultInsightsFunc(allTableValues, outputs)
+	tv.NoDataFound = "No sampling caveats."
+	return tv
+}
+
+// reportSamplingPrecision puts each target's sampling precision on the console after the
+// report paths, so an untrustworthy SPILL% is flagged without opening the report.
+func reportSamplingPrecision(_ app.Context, outputs map[string]script.ScriptOutput, t target.Target, status progress.MultiSpinnerUpdateFunc) error {
+	result := analyze(outputs)
+	p := result.Precision()
+	msg := fmt.Sprintf("sampling %s with %s", p.Label, result.PerfEvent)
+	if !p.Trustworthy {
+		msg = fmt.Sprintf("WARNING: %s; see the %s table", msg, SamplingTableName)
+		if p.Level == 0 {
+			msg += " (SPILL% is not trustworthy)"
+		} else {
+			msg += " (SPILL% is overstated)"
+		}
+	}
+	return status(t.GetName(), msg)
 }

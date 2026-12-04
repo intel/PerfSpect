@@ -106,3 +106,69 @@ func TestHotCodeSelectionSumsAcrossComms(t *testing.T) {
 		}
 	})
 }
+
+// TestHotCodeStrippedDisassembly runs the stripped-binary pass with perf and objdump
+// stubbed, checking address matching, the frame-pointer walk and ambiguous basenames.
+func TestHotCodeStrippedDisassembly(t *testing.T) {
+	for _, tool := range []string{"bash", "awk", "sort", "timeout"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s not available: %v", tool, err)
+		}
+	}
+	rendered := GetParameterizedScriptByName(HotCodeAnnotateScriptName, map[string]string{
+		"Duration": "1", "Frequency": "1", "PIDs": "", "TopSymbols": "1", "Jobs": "1",
+		"IncludeKernel": "false", "JIT": "false", "Symfs": "",
+	}).ScriptTemplate
+	a := strings.Index(rendered, "# Pass 3 - stripped")
+	b := strings.LastIndex(rendered, `rm -rf "$WORKDIR"`)
+	if a < 0 || b < a {
+		t.Fatalf("stripped pass not found in rendered script (start %d, end %d)", a, b)
+	}
+
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	if err := os.Mkdir(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	app := filepath.Join(dir, "app")
+	write := func(path, body string, mode os.FileMode) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(body), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(app, "", 0o600)
+	write(filepath.Join(dir, "report.txt"), strings.Join([]string{
+		"     50.00%|app|app|[.] 0x0000000000001004",
+		"     20.00%|app|app|[.] 0x0000000000001010",
+		"     10.00%|app|dup.so|[.] 0x0000000000000100",
+		"      5.00%|app|libc.so.6|[.] memcpy",
+		"      1.00%|app|[unknown]|[.] 0x0000000000000042",
+		"",
+	}, "\n"), 0o600)
+	// perf report -v: full paths. dup.so resolves to two paths, so it must be skipped.
+	write(filepath.Join(bin, "perf"), "#!/bin/sh\ncat <<'X'\n"+
+		"    70.00%|"+app+"\n    5.00%|/a/dup.so\n    5.00%|/b/dup.so\nX\n", 0o700) // #nosec G306
+	write(filepath.Join(bin, "objdump"), "#!/bin/sh\ncat <<'X'\n"+
+		"0000000000001000 <.text>:\n"+
+		"    1000:\tpush   %rbp\n"+
+		"    1001:\tmov    %rsp,%rbp\n"+
+		"    1004:\tmov    %rbx,-0x8(%rbp)\n"+
+		"    1008:\tpop    %rbp\n"+
+		"    1009:\tret\n"+
+		"    1010:\tmov    %fs:0x28,%rax\n"+
+		"X\n", 0o700) // #nosec G306
+
+	script := "export PATH=\"$1/bin:$PATH\"\nWORKDIR=\"$1\"\nREPORT_OUT=\"$1/report.txt\"\n" +
+		"PERF_CMD=perf\nPERF_DATA=x\nSYMFS_ARG=\"\"\nsymfs=\"\"\njobs=2\n" + rendered[a:b]
+	out, err := exec.Command("bash", "-c", script, "stripped", dir).CombinedOutput() // #nosec G204
+	if err != nil {
+		t.Fatalf("stripped pass failed: %v\n%s", err, out)
+	}
+	want := "########## stripped_0 ##########\ndso=app\n" +
+		"1004\t1\tmov    %rbx,-0x8(%rbp)\n" +
+		"1010\t0\tmov    %fs:0x28,%rax\n"
+	if string(out) != want {
+		t.Errorf("output =\n%q\nwant\n%q", out, want)
+	}
+}

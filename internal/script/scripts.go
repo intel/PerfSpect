@@ -2168,9 +2168,10 @@ fi
 	// instruction analysis scripts
 	HotCodeAnnotateScriptName: {
 		Name: HotCodeAnnotateScriptName,
-		ScriptTemplate: `# Two-pass hot-code collection for instruction analysis.
+		ScriptTemplate: `# Hot-code collection for instruction analysis.
 # Pass 1: perf record + perf report  -> the hot symbols
 # Pass 2: perf annotate per symbol   -> sample-weighted disassembly
+# Pass 3: objdump per stripped DSO   -> sampled instructions only
 # Only text is emitted; all classification happens host-side.
 duration={{.Duration}}
 frequency={{.Frequency}}
@@ -2244,13 +2245,18 @@ for sfx in $SUFFIXES; do
         break
     fi
 done
-rm -f "$WORKDIR/probe.data"
 if [ -z "$PERF_EVENT" ]; then
+    rm -f "$WORKDIR/probe.data"
     echo "Error: no usable cycles event; cannot sample on this host" >&2
     exit 1
 fi
 echo "########## perf_event ##########"
 echo "$PERF_EVENT"
+# perf can accept a :pp modifier yet record with less precision, so read back what it
+# got. evlist omits precise_ip when it is 0, which leaves the section empty.
+echo "########## precise_ip ##########"
+"$PERF_CMD" evlist -v -i "$WORKDIR/probe.data" 2>/dev/null | grep -oE 'precise_ip: [0-9]+' | head -1 | grep -oE '[0-9]+$' || true
+rm -f "$WORKDIR/probe.data"
 
 # Pass 1 - record
 if [ -n "$pids" ]; then
@@ -2364,6 +2370,98 @@ while [ "$j" -lt "$total" ]; do
     fi
     j=$((j+1))
 done
+
+# Pass 3 - stripped binaries. perf reports their samples as raw addresses, which match
+# objdump's, so each sampled instruction is looked up in a full disassembly instead.
+STRIPPED_ADDRS="$WORKDIR/stripped_addrs.tsv"
+LC_ALL=C awk -F'|' '
+    NF >= 4 && $1 ~ /[0-9]+\.[0-9]+%/ {
+        dso = $3
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", dso)
+        sym = $4
+        sub(/^[[:space:]]*\[[a-zA-Z.?]\][[:space:]]*/, "", sym)
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", sym)
+        if (dso == "" || dso ~ /^\[/ || dso ~ /\(deleted\)$/) next
+        if (sym !~ /^0x[0-9a-fA-F]+$/) next
+        addr = tolower(substr(sym, 3))
+        sub(/^0+/, "", addr)
+        if (addr == "") addr = "0"
+        print dso "\t" addr
+    }
+' "$REPORT_OUT" | LC_ALL=C sort -u > "$STRIPPED_ADDRS"
+
+if [ -s "$STRIPPED_ADDRS" ] && command -v objdump >/dev/null 2>&1; then
+    # perf names a DSO by its basename; -v gives the full path. A basename shared by two
+    # paths is ambiguous, so it is skipped and stays in the unannotatable list.
+    STRIPPED_DSOS="$WORKDIR/stripped_dsos.tsv"
+    "$PERF_CMD" report -v -i "$PERF_DATA" --stdio --no-children --sort dso -t '|' $SYMFS_ARG 2>/dev/null \
+        | LC_ALL=C awk -F'|' -v addrs="$STRIPPED_ADDRS" '
+            BEGIN { while ((getline l < addrs) > 0) { split(l, f, "\t"); want[f[1]] = 1 } }
+            NF >= 2 && $1 ~ /[0-9]+\.[0-9]+%/ {
+                p = $2
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "", p)
+                if (p !~ /^\//) next
+                b = p
+                sub(/.*\//, "", b)
+                if (!(b in want) || seen[b, p]++) next
+                n[b]++
+                path[b] = p
+            }
+            END { for (b in path) if (n[b] == 1) print b "\t" path[b] }
+        ' > "$STRIPPED_DSOS"
+
+    # The frame-pointer walk is ported from the reference: a mov %rsp,%rbp opens a region,
+    # and leave, ret or pop %rbp closes it. Only sampled addresses are emitted.
+    disasm_one() {
+        local idx="$1" dso="$2" path="$3"
+        local file="${symfs}${path}"
+        [ -f "$file" ] || return 0
+        {
+            echo "dso=$dso"
+            timeout 120 objdump -d --no-show-raw-insn "$file" 2>/dev/null | LC_ALL=C awk -v want="$dso" -v addrs="$STRIPPED_ADDRS" '
+                BEGIN {
+                    while ((getline l < addrs) > 0) {
+                        split(l, f, "\t")
+                        if (f[1] == want) hot[f[2]] = 1
+                    }
+                    fp = 0
+                }
+                /^[[:space:]]+[0-9a-f]+:/ {
+                    line = $0
+                    sub(/^[[:space:]]+/, "", line)
+                    c = index(line, ":")
+                    addr = substr(line, 1, c - 1)
+                    insn = substr(line, c + 1)
+                    gsub(/^[[:space:]]+|[[:space:]]+$/, "", insn)
+                    if (insn == "") next
+                    if (insn ~ /mov[bwlq]?[[:space:]]+%rsp,[[:space:]]*%rbp/) fp = 1
+                    if (addr in hot) print addr "\t" fp "\t" insn
+                    if (insn ~ /^(leave|ret)/ || insn ~ /pop[bwlq]?[[:space:]]+%rbp/) fp = 0
+                }
+            '
+        } > "$WORKDIR/strip_$idx.txt"
+    }
+
+    i=0
+    while IFS=$'\t' read -r dso path; do
+        disasm_one "$i" "$dso" "$path" &
+        i=$((i+1))
+        if [ "$jobs" -gt 0 ] && [ $((i % jobs)) -eq 0 ]; then
+            wait
+        fi
+    done < "$STRIPPED_DSOS"
+    wait
+
+    total=$i
+    j=0
+    while [ "$j" -lt "$total" ]; do
+        if [ -s "$WORKDIR/strip_$j.txt" ]; then
+            echo "########## stripped_$j ##########"
+            cat "$WORKDIR/strip_$j.txt"
+        fi
+        j=$((j+1))
+    done
+fi
 
 rm -rf "$WORKDIR"
 `,

@@ -203,20 +203,26 @@ func TestEstimateAPXClamps(t *testing.T) {
 	checkPct(t, "GPRFactor", e.GPRFactor, apxGPRFactorBase+apxDefaultUtilRatio*apxGPRFactorSpan)
 }
 
-// TestEstimateAPXDetectsEGPR covers code already built for APX: there is no register-file
-// doubling left to project.
-func TestEstimateAPXDetectsEGPR(t *testing.T) {
-	symbols := []AnalyzedSymbol{{
+// TestEstimateAPXExcludesEGPR covers a mix of APX and legacy code: symbols already using
+// r16-r31 have no doubling left to gain, so only the legacy symbol is modeled.
+func TestEstimateAPXExcludesEGPR(t *testing.T) {
+	legacy := AnalyzedSymbol{
+		Symbol:   Symbol{HotPct: 30},
+		Pressure: RegPressure{GPPct: 10, GPRegsUsed: 12, InsnCount: 10},
+	}
+	apx := AnalyzedSymbol{
 		Symbol:   Symbol{HotPct: 50},
 		Pressure: RegPressure{GPPct: 20, GPRegsUsed: 20, InsnCount: 10},
 		APX:      APXSignals{UsesEGPR: true},
-	}}
-	e := EstimateAPX(symbols)
-	if !e.AlreadyUsesAPX {
-		t.Error("AlreadyUsesAPX = false, want true")
 	}
-	if e.MaxGPRegisters != apxEGPRRegisters {
-		t.Errorf("MaxGPRegisters = %d, want %d", e.MaxGPRegisters, apxEGPRRegisters)
+	e := EstimateAPX([]AnalyzedSymbol{legacy, apx})
+	if !e.AlreadyUsesAPX || e.SymbolsAPX != 1 || e.SymbolsIncluded != 1 {
+		t.Errorf("AlreadyUsesAPX/SymbolsAPX/SymbolsIncluded = %v/%d/%d, want true/1/1",
+			e.AlreadyUsesAPX, e.SymbolsAPX, e.SymbolsIncluded)
+	}
+	checkPct(t, "GPStackPct", e.GPStackPct, 3) // 30% x 10%: the APX symbol adds nothing
+	if e.MaxGPRegisters != apxBaseGPRegisters {
+		t.Errorf("MaxGPRegisters = %d, want %d", e.MaxGPRegisters, apxBaseGPRegisters)
 	}
 }
 

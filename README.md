@@ -193,9 +193,13 @@ spilling almost nothing, or carry dense spill code while being too cold to matte
 > [!NOTE]
 > Two caveats worth understanding before acting on the output. First, `STACK%` is weighted by samples
 > rather than by instruction count, so a symbol can contain a lot of spill code and still report a
-> low `STACK%` when something else in it is the real bottleneck. Second, this analysis needs symbols:
-> stripped binaries cannot be disassembled per symbol, and the report says how much of the profile
-> was lost to them rather than quietly covering only the libraries that do have symbols.
+> low `STACK%` when something else in it is the real bottleneck. Second, per-symbol analysis needs
+> symbols. Stripped binaries are disassembled with `objdump` instead and reported per process and
+> binary in their own table, pooling every sampled instruction, so they say which process spills
+> but not which function. Anything that still cannot be analyzed is reported as lost coverage. Third,
+> `SPILL%` depends on precise sampling (PEBS). On hosts without it, such as many VMs, samples land on
+> the wrong instruction; the report and console warn when that happens, and with no precise
+> sampling at all the APX estimate is withheld.
 
 For JIT runtimes, pass `--jit`. PerfSpect then records with the monotonic clock and folds
 the runtime's jitdump into the recording, so each JIT-compiled method becomes an ordinary
