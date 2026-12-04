@@ -290,10 +290,10 @@ func collectionInfoTableValues(outputs map[string]script.ScriptOutput) []table.F
 			jitNote = "perf inject --jit failed; JIT-compiled code was not analyzed"
 		case jitSeen > 0 && jitOK == 0 && result.Symfs != "":
 			// --jit and --symfs conflict: --symfs prefixes every lookup with its root, so
-			// the host-path JIT images are never found, yet the run otherwise looks fine.
+			// the JIT images outside it are never found, yet the run otherwise looks fine.
 			jitNote = fmt.Sprintf("BROKEN BY --symfs: %d JIT methods were found but none "+
-				"could be annotated. perf inject writes per-method images to host paths, "+
-				"which --symfs=%s prevents perf from finding. Re-run without --symfs to "+
+				"could be annotated. perf inject writes per-method images outside the "+
+				"--symfs=%s root, where perf cannot find them. Re-run without --symfs to "+
 				"analyze JIT code; the two cannot be combined in one collection.",
 				jitSeen, result.Symfs)
 		case jitSeen > 0 && jitOK == 0:

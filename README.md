@@ -169,8 +169,6 @@ Software flamegraphs are useful in diagnosing software performance bottlenecks. 
 > e.g. `./perfspect extract --output resources && docker cp resources/x86_64/async-profiler/lib/libasyncProfiler.so ${CONT_NAME}:/tmp/ && ./perfspect flamegraph --asprof-args "--libpath /tmp/libasyncProfiler.so"`
 >
 > Note that if PerfSpect is being run remotely, then the async profiler library will need to be copied to the test system and then into the test system's containers.
->
-> This applies to `flamegraph` only. [Instruction analysis of containerized Java](#containerized-java-spark-flink-kafka-any-jvm-in-docker) needs a different agent, because async-profiler reports call stacks but does not make the JIT-compiled machine code available to disassemble.
 
 ![screenshot of a flamegraph from the HTML output of the flamegraph command](docs/images/flamegraph.png)
 
@@ -228,72 +226,6 @@ appearing to succeed.
 > `/tmp/perf-<pid>.map` giving method *names* only, which the injected jitdump already
 > provides, and it does not exist on older JVMs — OpenJDK 8 refuses to start with
 > `Unrecognized VM option 'DumpPerfMapAtExit'`.
-
-##### Containerized Java (Spark, Flink, Kafka, any JVM in Docker)
-
-This is the common deployment shape, and it needs care: the JVM is in a container but
-`perf` must run on the host, and the two disagree about what paths mean.
-
-The mechanism differs from the one the [`flamegraph` command uses for containerized
-Java](#flamegraph-command). A flamegraph needs call stacks, which async-profiler supplies;
-instruction analysis needs the machine code of each JIT-compiled method, which only the
-perf JVMTI agent writes out. The two are not interchangeable, and neither can be attached
-to a JVM that is already running.
-
-Profile from the **host**, not inside the container. A container typically lacks
-`CAP_PERFMON`, so `perf_event_open` is denied, and distro `perf` wrappers often cannot
-find a build matching the host kernel. Container processes are visible from the host
-anyway.
-
-Three things must be arranged, none of which require rebuilding or recreating the
-container:
-
-**1. Get the agent into the container.** Use the host's agent, matched to the host `perf`:
-
-```bash
-docker cp /usr/lib/linux-tools-$(uname -r | cut -d- -f1-2)/libperf-jvmti.so \
-          <container>:/opt/libperf-jvmti.so
-```
-
-**2. Load it at JVM launch and pick a jitdump directory.** Using Apache Spark as an example,
-edit the configuration to include the following entries. Append to any existing JVM options
-rather than adding a second entry for the same key — many frameworks keep only the last
-value, so a duplicate entry silently discards the options already configured:
-
-```properties
-spark.executor.extraJavaOptions  <existing flags> -agentpath:/opt/libperf-jvmti.so
-spark.executorEnv.JITDUMPDIR     /opt/jit
-```
-
-The agent cannot be attached to an already-running JVM, so your Java application must be
-restarted.
-
-**3. Make the jitdump readable on the host at the *same absolute path*.** `perf inject`
-opens the path recorded in the mmap event verbatim, so a different host path will not work.
-Symlink the container's directory into place:
-
-```bash
-MERGED=$(docker inspect -f '{{.GraphDriver.Data.MergedDir}}' <container>)
-sudo ln -s "$MERGED/opt/jit" /opt/jit
-```
-
-Reading through the overlay is live, so methods compiled during the profiling window are
-picked up. Then:
-
-```bash
-perfspect instructions --jit --duration 30 --top 200
-```
-
-Verify before trusting the output — `ls /opt/jit/.debug/jit/*/jit-*.dump` should list
-files, and the report's **JIT Analysis** row should say how many methods were analyzed.
-
-> [!WARNING]
-> **Do not combine `--jit` with `--symfs`.** `perf inject` writes its per-method ELF
-> images to host paths, while `--symfs` makes perf prefix every lookup with the container
-> root, so those images are never found. PerfSpect warns when both are passed and says so
-> in the report rather than appearing to succeed. If you need both views, collect twice:
-> `--jit` for JIT-compiled code, and a separate `--symfs` run for native libraries that
-> exist only inside the image.
 
 A JVM also generates thousands of individually tiny symbols, so raise `--top` well above
 the default for Java workloads; 200 is a reasonable starting point.

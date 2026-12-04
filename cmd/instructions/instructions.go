@@ -203,7 +203,7 @@ func getFlagGroups() []app.FlagGroup {
 		Flags: []app.Flag{
 			{
 				Name: flagSymfsName,
-				Help: "filesystem root to resolve binaries under. Needed when profiling containers from the host, where the recorded paths do not exist: pass the container's merged overlay directory. Cannot be combined with --jit",
+				Help: "filesystem root to resolve binaries under, such as a sysroot holding unstripped copies at the same paths. Every lookup goes under this root, so system libraries must be there too. Cannot be combined with --jit",
 			},
 			{
 				Name: app.FlagInputName,
@@ -287,9 +287,9 @@ func runCmd(cmd *cobra.Command, args []string) error {
 	// whatever cold symbols happened to resolve.
 	if flagJIT && flagSymfs != "" {
 		cmd.PrintErrln("WARNING: --jit and --symfs cannot be combined. perf inject writes " +
-			"per-method JIT images to host paths, which --symfs prevents perf from finding, " +
+			"per-method JIT images outside the --symfs root, where perf cannot find them, " +
 			"so no JIT-compiled code will be analyzed. Drop --symfs to analyze JIT code, or " +
-			"drop --jit to analyze binaries inside a container image.")
+			"drop --jit to resolve binaries under the --symfs root.")
 	}
 
 	report.RegisterHTMLRenderer(RegisterPressureTableName, registerPressureHTMLRenderer)
