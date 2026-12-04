@@ -8,6 +8,7 @@ package instructions
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -54,7 +55,8 @@ var (
 	// Stack-canary detection. The canary is loaded through %fs:/%gs: and then compared
 	// against a fixed stack slot; neither is register-allocator spill traffic.
 	reCanarySegment = regexp.MustCompile(`%[fg]s:`)
-	reCanaryOffset  = regexp.MustCompile(`(-?0x[0-9a-fA-F]+|-?[0-9]+)\(%[er]?sp`)
+	// A whole frame-slot operand, e.g. -0x18(%rbp) or 0x48(%rsp); indexed forms excluded.
+	reFrameSlot = regexp.MustCompile(`(-?0x[0-9a-fA-F]+|-?[0-9]+)?\(%[er]?(sp|bp)\)`)
 
 	// Frame-pointer prologue: "push %rbp" followed by "mov %rsp,%rbp".
 	rePushRBP   = regexp.MustCompile(`^push[ql]?[[:space:]]+%rbp[[:space:]]*$`)
@@ -112,20 +114,34 @@ func isSIMD(s string) bool { return reSIMD.MatchString(s) }
 // how the stack canary is read.
 func isCanaryLine(s string) bool { return reCanarySegment.MatchString(s) }
 
-// canaryOffset returns the stack offset the canary is stored at, or "" if not found.
-func canaryOffset(s string) string {
-	if m := reCanaryOffset.FindStringSubmatch(s); m != nil {
-		return m[1]
+// frameSlots returns the instruction's frame-slot operands as offset+base keys, e.g.
+// "-0x18bp". rbp-based slots count only when rbp is the frame pointer.
+func frameSlots(s string, useRBP bool) []string {
+	var slots []string
+	for _, m := range reFrameSlot.FindAllStringSubmatch(s, -1) {
+		if m[2] == "bp" && !useRBP {
+			continue
+		}
+		slots = append(slots, m[1]+m[2])
+	}
+	return slots
+}
+
+// canarySlot returns the frame slot a canary store writes, or "" if s is not such a store.
+func canarySlot(s string, useRBP bool) string {
+	if memDir(s, useRBP) != memStore {
+		return ""
+	}
+	if slots := frameSlots(s, useRBP); len(slots) == 1 {
+		return slots[0]
 	}
 	return ""
 }
 
-// isCanaryOffsetAccess reports whether the instruction touches the known canary slot.
-func isCanaryOffsetAccess(s, off string) bool {
-	if off == "" {
-		return false
-	}
-	return strings.Contains(s, off+"(%rsp)") || strings.Contains(s, off+"(%esp)")
+// isCanarySlotAccess reports whether the instruction touches the known canary slot. Whole
+// operands are compared, so a slot at 0x8 does not also match -0x8 or 0x18.
+func isCanarySlotAccess(s, slot string, useRBP bool) bool {
+	return slot != "" && slices.Contains(frameSlots(s, useRBP), slot)
 }
 
 // hasStackMem reports whether the instruction references rsp- or rbp-relative stack memory.

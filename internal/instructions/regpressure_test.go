@@ -152,6 +152,27 @@ func TestAnalyzeRegPressureEdgeCases(t *testing.T) {
 			gpRegs: 1, simdRegs: 0, insnCount: 5,
 			note: "all weights zero: exercises the denominator guard",
 		},
+		{
+			fixture: "edge_ccmp.stdio",
+			stack:   10.0000, spill: 0, reload: 10.0000,
+			gp: 10.0000, simd: 0, unknown: 0,
+			gpRegs: 6, simdRegs: 0, insnCount: 17,
+			note: "cmp against a stack slot is a load; branches touch no stack",
+		},
+		{
+			fixture: "edge_prefix.stdio",
+			stack:   140.0000, spill: 60.0000, reload: 60.0000,
+			gp: 80.0000, simd: 0, unknown: 20.0000,
+			gpRegs: 3, simdRegs: 0, insnCount: 9,
+			note: "lock does not hide the RMW mnemonic; a stack prefetch has no direction",
+		},
+		{
+			fixture: "edge_aliases.stdio",
+			stack:   100.0000, spill: 90.0000, reload: 10.0000,
+			gp: 100.0000, simd: 0, unknown: 0,
+			gpRegs: 4, simdRegs: 0, insnCount: 14,
+			note: "al/ah/ax/eax merge into rax; bpl and spl are dropped with a frame pointer",
+		},
 	}
 
 	for _, tc := range tests {
@@ -175,6 +196,56 @@ func TestAnalyzeRegPressureEdgeCases(t *testing.T) {
 				t.Errorf("InsnCount = %d, want %d (%s)", got.InsnCount, tc.insnCount, tc.note)
 			}
 		})
+	}
+}
+
+// TestCanaryThroughFramePointer deliberately diverges from the reference, which misses an
+// rbp-based canary slot and reports 75/50/25 stack/spill/reload over 14 instructions.
+func TestCanaryThroughFramePointer(t *testing.T) {
+	got := analyzeRegPressure(loadFixture(t, "edge_canary_rbp.stdio"), 0)
+	checkPct(t, "StackPct", got.StackPct, 40.0/60*100)
+	checkPct(t, "SpillPct", got.SpillPct, 30.0/60*100)
+	checkPct(t, "ReloadPct", got.ReloadPct, 10.0/60*100)
+	checkPct(t, "GPPct", got.GPPct, 40.0/60*100)
+	if got.InsnCount != 12 {
+		t.Errorf("InsnCount = %d, want 12 (canary load, store, exit load and compare dropped)", got.InsnCount)
+	}
+	if got.GPRegsUsed != 5 {
+		t.Errorf("GPRegsUsed = %d, want 5 (rbx, r12, r13, rcx, rax)", got.GPRegsUsed)
+	}
+}
+
+func TestCanarySlot(t *testing.T) {
+	tests := []struct {
+		insn   string
+		useRBP bool
+		want   string
+	}{
+		{"mov    %rax,-0x8(%rsp)", false, "-0x8sp"},
+		{"mov    %rax,0x48(%rsp)", false, "0x48sp"},
+		{"mov    %rax,-0x18(%rbp)", true, "-0x18bp"},
+		{"mov    %rax,-0x18(%rbp)", false, ""}, // rbp is not the frame pointer
+		{"mov    -0x18(%rbp),%rdx", true, ""},  // a load, not the canary store
+		{"mov    %rax,(%rsp,%rbx,8)", false, ""},
+	}
+	for _, tc := range tests {
+		if got := canarySlot(tc.insn, tc.useRBP); got != tc.want {
+			t.Errorf("canarySlot(%q, %v) = %q, want %q", tc.insn, tc.useRBP, got, tc.want)
+		}
+	}
+
+	// Whole operands are compared: the 0x8 slot must not also match -0x8 or 0x18.
+	if isCanarySlotAccess("mov    -0x8(%rsp),%rdx", "0x8sp", false) {
+		t.Error("slot 0x8 on rsp matched -0x8")
+	}
+	if isCanarySlotAccess("mov    0x18(%rsp),%rdx", "0x8sp", false) {
+		t.Error("slot 0x8 on rsp matched 0x18")
+	}
+	if !isCanarySlotAccess("sub    0x8(%esp),%eax", "0x8sp", false) {
+		t.Error("slot 0x8 on rsp did not match the same slot addressed via esp")
+	}
+	if isCanarySlotAccess("mov    -0x18(%rbp),%rdx", "-0x18bp", false) {
+		t.Error("rbp-based slot matched although rbp is not the frame pointer")
 	}
 }
 

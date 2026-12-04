@@ -1,0 +1,21 @@
+ Percent |	Source code & Disassembly of x for cycles:upp (100 samples, percent: local period)
+---------------------------------------------------------------
+         :
+         : 5    0000000000001000 <ccmp>:
+    0.00 :   1000:   endbr64
+    0.00 :   1004:   push   %rbp
+    0.00 :   1005:   mov    %rsp,%rbp
+   10.00 :   1008:   cmp    %rsi,%rdi
+   10.00 :   100b:   je     1020
+   10.00 :   100d:   test   %eax,%eax
+   10.00 :   100f:   jne    1100
+   10.00 :   1015:   cmp    $0x1,%edx
+   10.00 :   1018:   jle    1008
+   10.00 :   101a:   cmpq   $0x0,-0x8(%rbp)
+   10.00 :   101f:   ja     103f
+   10.00 :   1021:   cmp    %rcx,%rdx
+    5.00 :   1024:   jb     1030
+    5.00 :   1026:   add    %rax,%rbx
+    0.00 :   1029:   jmp    1035
+    0.00 :   102b:   test   %rdx,%rdx
+    0.00 :   102e:   ret

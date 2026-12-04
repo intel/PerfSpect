@@ -127,4 +127,84 @@ emit() { printf '   %5s :   %s:   %s\n' "$1" "$2" "$3"; }
 	emit 0.00 100c 'ret'
 } >"$OUT/edge_zero.stdio"
 
+# I: APX compare chains. Only a short (<=32 bytes) forward jcc followed by cmp/test counts;
+# long, backward and unconditional jumps, and a jcc followed by a non-compare, do not.
+{
+	hdr ccmp
+	emit 0.00 1000 'endbr64'
+	emit 0.00 1004 'push   %rbp'
+	emit 0.00 1005 'mov    %rsp,%rbp'
+	emit 10.00 1008 'cmp    %rsi,%rdi'
+	emit 10.00 100b 'je     1020'
+	emit 10.00 100d 'test   %eax,%eax'
+	emit 10.00 100f 'jne    1100'
+	emit 10.00 1015 'cmp    $0x1,%edx'
+	emit 10.00 1018 'jle    1008'
+	emit 10.00 101a 'cmpq   $0x0,-0x8(%rbp)'
+	emit 10.00 101f 'ja     103f'
+	emit 10.00 1021 'cmp    %rcx,%rdx'
+	emit 5.00 1024 'jb     1030'
+	emit 5.00 1026 'add    %rax,%rbx'
+	emit 0.00 1029 'jmp    1035'
+	emit 0.00 102b 'test   %rdx,%rdx'
+	emit 0.00 102e 'ret'
+} >"$OUT/edge_ccmp.stdio"
+
+# J: lock-prefixed RMW (the prefix must not hide the mnemonic) and a prefetch of a stack
+# slot, which touches the stack in no direction and so lands in UnknownPct.
+{
+	hdr prefix
+	emit 0.00 1000 'endbr64'
+	emit 0.00 1004 'push   %rbp'
+	emit 0.00 1005 'mov    %rsp,%rbp'
+	emit 20.00 1008 'prefetcht0 0x40(%rsp)'
+	emit 20.00 100d 'lock xadd %eax,-0x8(%rbp)'
+	emit 20.00 1012 'lock incl -0xc(%rbp)'
+	emit 20.00 1016 'lock cmpxchg %rcx,0x10(%rsp)'
+	emit 20.00 101c 'mov    %rax,%rbx'
+	emit 0.00 101f 'ret'
+} >"$OUT/edge_prefix.stdio"
+
+# K: 8-bit and 16-bit aliases. al/ah/ax/eax must merge into rax; with a frame pointer, bpl
+# and spl normalize onto rbp and rsp and are dropped from the census.
+{
+	hdr aliases
+	emit 0.00 1000 'endbr64'
+	emit 0.00 1004 'push   %rbp'
+	emit 0.00 1005 'mov    %rsp,%rbp'
+	emit 10.00 1008 'mov    %al,-0x1(%rbp)'
+	emit 10.00 100b 'mov    %ah,-0x2(%rbp)'
+	emit 10.00 100e 'mov    %ax,-0x4(%rbp)'
+	emit 10.00 1012 'mov    %eax,-0x8(%rbp)'
+	emit 10.00 1015 'mov    %bh,-0x9(%rbp)'
+	emit 10.00 1018 'mov    %dl,-0xa(%rbp)'
+	emit 10.00 101b 'mov    %dil,-0xb(%rbp)'
+	emit 10.00 101f 'mov    %bpl,-0xc(%rbp)'
+	emit 10.00 1023 'mov    %spl,-0xd(%rbp)'
+	emit 10.00 1027 'mov    -0x10(%rbp),%bl'
+	emit 0.00 102a 'ret'
+} >"$OUT/edge_aliases.stdio"
+
+# L: stack canary in an rbp-based slot, as GCC emits with a frame pointer. The reference
+# misses this slot; PerfSpect excludes the store and the exit load.
+{
+	hdr canary_rbp
+	emit 0.00 1000 'endbr64'
+	emit 0.00 1004 'push   %rbp'
+	emit 0.00 1005 'mov    %rsp,%rbp'
+	emit 0.00 1008 'push   %rbx'
+	emit 0.00 1009 'sub    $0x58,%rsp'
+	emit 10.00 100d 'mov    %fs:0x28,%rax'
+	emit 10.00 1016 'mov    %rax,-0x18(%rbp)'
+	emit 30.00 101a 'mov    %r12,-0x20(%rbp)'
+	emit 10.00 101e 'mov    -0x28(%rbp),%r13'
+	emit 20.00 1022 'imul   %rcx,%rax'
+	emit 10.00 1026 'mov    -0x18(%rbp),%rdx'
+	emit 10.00 102a 'sub    %fs:0x28,%rdx'
+	emit 0.00 1033 'jne    1040'
+	emit 0.00 1035 'mov    -0x8(%rbp),%rbx'
+	emit 0.00 1039 'leave'
+	emit 0.00 103a 'ret'
+} >"$OUT/edge_canary_rbp.stdio"
+
 ls -1 "$OUT"/edge_*.stdio

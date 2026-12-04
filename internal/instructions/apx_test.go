@@ -23,6 +23,8 @@ func TestAnalyzeAPXAgainstReference(t *testing.T) {
 		{"edge_pushpop_lea.stdio", 0.0000, 0.0000, 1},
 		{"edge_nofp.stdio", 0.0000, 0.0000, 0},
 		{"edge_canary.stdio", 0.0000, 0.0000, 0},
+		// 2 chains in 17 instructions: je and ja (exactly 32 bytes) each precede a compare.
+		{"edge_ccmp.stdio", 0.0000, 11.7647, 0},
 	}
 	for _, tc := range tests {
 		t.Run(tc.fixture, func(t *testing.T) {

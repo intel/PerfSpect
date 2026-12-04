@@ -88,7 +88,7 @@ func analyzeInstructions(insns []Instruction, maxHot int) (RegPressure, APXSigna
 	// Stack-canary state. The canary is loaded via a segment override, stashed at a fixed
 	// frame slot, and compared on exit. None of that is allocator spill traffic, so the
 	// slot is identified and then excluded.
-	canaryOff := ""
+	canarySlotKey := ""
 	sawCanaryLoad := false
 
 	for _, in := range insns {
@@ -116,16 +116,16 @@ func analyzeInstructions(insns []Instruction, maxHot int) (RegPressure, APXSigna
 			continue
 		}
 
-		// The instruction immediately after the canary load stores it to its frame slot.
-		// Record that offset so later accesses to it can be excluded.
+		// The store right after the first canary load names its frame slot (rsp- or, with a
+		// frame pointer, rbp-based). Later accesses to that slot are excluded.
 		if sawCanaryLoad {
 			sawCanaryLoad = false
-			if off := canaryOffset(text); off != "" {
-				canaryOff = off
+			if slot := canarySlot(text, useRBP); slot != "" && canarySlotKey == "" {
+				canarySlotKey = slot
 				continue
 			}
 		}
-		if canaryOff != "" && isCanaryOffsetAccess(text, canaryOff) {
+		if isCanarySlotAccess(text, canarySlotKey, useRBP) {
 			continue
 		}
 
