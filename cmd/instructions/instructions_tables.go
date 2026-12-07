@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
 
 	"perfspect/internal/cpus"
 	"perfspect/internal/instructions"
@@ -108,14 +109,30 @@ var tableDefinitions = map[string]table.TableDefinition{
 	},
 }
 
+// analyzeCache holds the last target's result. Every table and insight calls analyze,
+// and targets are processed one at a time, so one entry makes it run once per target.
+var analyzeCache struct {
+	sync.Mutex
+	stdout string
+	valid  bool
+	result instructions.Result
+}
+
 // analyze runs the shared parse-and-classify step over the collection script's output.
+// Callers must treat the returned Result as read-only, as it is shared between them.
 func analyze(outputs map[string]script.ScriptOutput) instructions.Result {
 	stdout := outputs[script.HotCodeAnnotateScriptName].Stdout
+	analyzeCache.Lock()
+	defer analyzeCache.Unlock()
+	if analyzeCache.valid && analyzeCache.stdout == stdout {
+		return analyzeCache.result
+	}
 	result, err := instructions.Analyze(stdout, hotInstructionsPerSymbol)
 	if err != nil {
 		slog.Error("failed to analyze hot code", slog.String("error", err.Error()))
-		return instructions.Result{}
+		result = instructions.Result{}
 	}
+	analyzeCache.stdout, analyzeCache.valid, analyzeCache.result = stdout, true, result
 	return result
 }
 
