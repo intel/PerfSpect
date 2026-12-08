@@ -161,6 +161,8 @@ func (c *X86MetadataCollector) CollectMetadata(t target.Target, noRoot bool, noS
 	}
 	metadata.SupportsUncore = c.checkUncoreSupport(metadata.UncoreDeviceIDs, isAMDArchitecture)
 
+	metadata.PowerCPUsPerSocket = getPowerCPUsPerSocket(scriptOutputs[scriptPowerPMUCPUMask].Stdout, metadata.SocketCount)
+
 	return metadata, nil
 }
 
@@ -358,6 +360,25 @@ func getPMUDriverVersion(scriptOutputs map[string]script.ScriptOutput) (version 
 	}
 	version = strings.TrimSpace(scriptOutputs[scriptPMUDriverVersion].Stdout)
 	return
+}
+
+// getPowerCPUsPerSocket returns how many CPUs per socket the power PMU cpumask lists. Some
+// kernels list every CPU, so perf sums one package counter once per CPU. Returns 1, i.e. no
+// correction, when the mask is missing, unparseable, or uneven across sockets.
+func getPowerCPUsPerSocket(cpumask string, socketCount int) int {
+	maskCPUs := countCPUList(cpumask)
+	if maskCPUs == 0 || socketCount < 1 || maskCPUs <= socketCount {
+		return 1
+	}
+	if maskCPUs%socketCount != 0 {
+		slog.Warn("power PMU cpumask spans CPUs unevenly across sockets; power metrics are not corrected",
+			slog.String("cpumask", strings.TrimSpace(cpumask)), slog.Int("sockets", socketCount))
+		return 1
+	}
+	perSocket := maskCPUs / socketCount
+	slog.Warn("power PMU cpumask lists multiple CPUs per socket; dividing power metrics to remove duplicate reads",
+		slog.String("cpumask", strings.TrimSpace(cpumask)), slog.Int("sockets", socketCount), slog.Int("divisor", perSocket))
+	return perSocket
 }
 
 // getTSCFreqHz returns the frequency of the Time Stamp Counter (TSC) in hertz.

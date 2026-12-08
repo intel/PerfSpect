@@ -53,6 +53,7 @@ const (
 	scriptARMCPUID               = "arm cpuid"
 	scriptPMUEnumerationSafety   = "pmu enumeration safety"
 	scriptCPUPMUFormat           = "cpu pmu format"
+	scriptPowerPMUCPUMask        = "power pmu cpumask"
 )
 
 // Checks whether fixed purpose counters are exposed and that the slots event is exposed
@@ -152,6 +153,7 @@ type X86Metadata struct {
 	PMUFormatFields           []string // cpu PMU format field names, e.g. "umask", "eq"; nil if unknown
 	TSC                       int
 	TSCFrequencyHz            int
+	PowerCPUsPerSocket        int // CPUs per socket in the power PMU cpumask; >1 means perf sums duplicate reads
 }
 
 // ARMMetadata -- aarch64 specific
@@ -350,6 +352,11 @@ BEGIN {
 	{
 		Name:           scriptCPUPMUFormat,
 		ScriptTemplate: cpuPMUFormatScript,
+		Architectures:  []string{cpus.X86Architecture},
+	},
+	{
+		Name:           scriptPowerPMUCPUMask,
+		ScriptTemplate: "cat /sys/bus/event_source/devices/power/cpumask 2>/dev/null || true",
 		Architectures:  []string{cpus.X86Architecture},
 	},
 	{

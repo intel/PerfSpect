@@ -182,6 +182,10 @@ func getExpressionVariableValues(metric MetricDefinition, frame EventFrame, prev
 		if variableName == "cstate_core/c6-residency/" && flagGranularity != granularityCPU && metadata.ThreadsPerCore > 1 {
 			variables[variableName] = variables[variableName].(float64) * float64(metadata.ThreadsPerCore)
 		}
+		// perf sums the package counter once per CPU in the power PMU cpumask; undo that
+		if strings.HasPrefix(variableName, "power/energy") && metadata.PowerCPUsPerSocket > 1 {
+			variables[variableName] = variables[variableName].(float64) / float64(metadata.PowerCPUsPerSocket)
+		}
 	}
 	return
 }
