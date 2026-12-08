@@ -435,6 +435,7 @@ func getSupportsFixedTMA(scriptOutputs map[string]script.ScriptOutput) (supporte
 	// event values being zero or equal to each other indicates these events are not (properly) supported
 	vals := make(map[string]float64)
 	lines := strings.Split(output, "\n")
+	// TODO: drop "|slots" once PERF_VERSION has DMR pmu-events and the TMA probe override goes
 	re := regexp.MustCompile(`^\s*([0-9]+)\s+(topdown[\w.\-]+|slots)`)
 	for _, line := range lines {
 		// count may include commas as thousands separators, remove them
@@ -449,7 +450,9 @@ func getSupportsFixedTMA(scriptOutputs map[string]script.ScriptOutput) (supporte
 		}
 	}
 	topDownSlots := vals["topdown.slots"]
-	if _, ok := vals["slots"]; ok { // DMR probe uses the kernel event name
+	// override probes use the kernel's "slots" alias when perf lacks a "topdown.slots" event
+	// TODO: remove once PERF_VERSION has DMR pmu-events and the TMA probe override goes
+	if _, ok := vals["slots"]; ok {
 		topDownSlots = vals["slots"]
 	}
 	badSpeculation := vals["topdown-bad-spec"]

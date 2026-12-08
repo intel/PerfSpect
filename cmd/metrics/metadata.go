@@ -426,6 +426,8 @@ func getMetadataScripts(noRoot bool, noSystemSummary bool, numGPCounters int, en
 			}
 		}
 
+		// The base probe may use event names perf can't resolve on this uarch; a failed probe
+		// would wrongly mark the feature unsupported, so use the uarch's equivalent instead.
 		if template, hasOverride := scriptTemplateOverride(uarch, scriptDef.Name); hasOverride {
 			scriptDef.ScriptTemplate = template
 		}
