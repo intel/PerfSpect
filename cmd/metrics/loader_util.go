@@ -167,6 +167,7 @@ func replaceConstants(metrics []MetricDefinition, metadata Metadata) ([]MetricDe
 	}
 	coresPerSocket := fmt.Sprintf("%f", float64(metadata.CoresPerSocket))
 	chasPerSocket := fmt.Sprintf("%f", float64(len(metadata.UncoreDeviceIDs["cha"])))
+	cbosPerSocket := fmt.Sprintf("%f", float64(len(metadata.UncoreDeviceIDs["cbo"])))
 	socketCount := fmt.Sprintf("%f", float64(metadata.SocketCount))
 	hyperThreadingOn := fmt.Sprintf("%t", metadata.ThreadsPerCore > 1)
 	threadsPerCore := fmt.Sprintf("%f", float64(metadata.ThreadsPerCore))
@@ -178,6 +179,7 @@ func replaceConstants(metrics []MetricDefinition, metadata Metadata) ([]MetricDe
 		metric.Expression = strings.ReplaceAll(metric.Expression, "[TSC]", tsc)
 		metric.Expression = strings.ReplaceAll(metric.Expression, "[CORES_PER_SOCKET]", coresPerSocket)
 		metric.Expression = strings.ReplaceAll(metric.Expression, "[CHAS_PER_SOCKET]", chasPerSocket)
+		metric.Expression = strings.ReplaceAll(metric.Expression, "[CBOS_PER_SOCKET]", cbosPerSocket)
 		metric.Expression = strings.ReplaceAll(metric.Expression, "[SOCKET_COUNT]", socketCount)
 		metric.Expression = strings.ReplaceAll(metric.Expression, "[HYPERTHREADING_ON]", hyperThreadingOn)
 		metric.Expression = strings.ReplaceAll(metric.Expression, "[CONST_THREAD_COUNT]", threadsPerCore)
