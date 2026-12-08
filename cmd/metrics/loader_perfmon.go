@@ -42,6 +42,7 @@ type PerfmonMetric struct {
 	ResolutionLevels string                  `json:"ResolutionLevels"`
 	MetricGroup      string                  `json:"MetricGroup"`
 	LocateWith       string                  `json:"LocateWith"`
+	VariantOf        string                  `json:"VariantOf"` // LegacyName of the metric this one is an alternate form of
 }
 
 type PerfmonMetrics struct {
@@ -301,6 +302,13 @@ func loadPerfmonMetrics(reportMetrics []PerfspectMetric, perfmonMetrics []Perfmo
 		}
 		if !found {
 			perfmonMetric, found = findPerfmonMetric(allPerfmonMetrics, metric.MetricName)
+			// without fixed TMA, prefer a GP-counter variant published by perfmon (VariantOf)
+			if found && !metadata.SupportsFixedTMA {
+				if variant, ok := findPerfmonMetricVariant(perfmonMetrics, perfmonMetric.LegacyName); ok {
+					variant.MetricName, variant.LegacyName = perfmonMetric.MetricName, perfmonMetric.LegacyName
+					perfmonMetric = variant
+				}
+			}
 		}
 		if !found {
 			slog.Warn("Metric not found in metric definitions", "metric", metric.MetricName, "origin", metric.Origin)
@@ -654,6 +662,19 @@ func groupsFromEventNames(metricName string, eventNames []string, coreEvents Cor
 func findPerfmonMetric(metricsList []PerfmonMetric, metricName string) (*PerfmonMetric, bool) {
 	for _, metric := range metricsList {
 		if metric.MetricName == metricName {
+			return &metric, true
+		}
+	}
+	return nil, false
+}
+
+// findPerfmonMetricVariant -- Helper function to find a metric that is a variant of the given legacy name
+func findPerfmonMetricVariant(metricsList []PerfmonMetric, legacyName string) (*PerfmonMetric, bool) {
+	if legacyName == "" {
+		return nil, false
+	}
+	for _, metric := range metricsList {
+		if metric.VariantOf == legacyName {
 			return &metric, true
 		}
 	}

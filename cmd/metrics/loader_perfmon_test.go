@@ -13,8 +13,8 @@ import (
 	"perfspect/internal/cpus"
 )
 
-// Without fixed TMA counters (e.g. a generic_arch guest), level-1 TMA must come from the
-// GP-counter alternate file, and no fixed-counter TMA event may reach perf.
+// Without fixed TMA counters (e.g. a generic_arch guest), TMA must come from the GP-counter
+// alternate file or perfmon VariantOf metrics, and no fixed-counter TMA event may reach perf.
 func TestAlternateTMAWithoutFixedCounters(t *testing.T) {
 	for _, uarch := range []string{cpus.UarchICX, cpus.UarchSPR, cpus.UarchEMR, cpus.UarchGNR, cpus.UarchDMR} {
 		t.Run(uarch, func(t *testing.T) {
@@ -43,6 +43,33 @@ func TestAlternateTMAWithoutFixedCounters(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Without fixed TMA, a perfmon VariantOf metric replaces the base metric but keeps its
+// names; an alternate TMA file entry still takes precedence over the variant.
+func TestLoadPerfmonMetricsVariantOf(t *testing.T) {
+	base := PerfmonMetric{MetricName: "Frontend_Bound", LegacyName: "metric_TMA_Frontend_Bound(%)", Formula: "fixed"}
+	variant := PerfmonMetric{MetricName: "Frontend_Bound_Programmable", LegacyName: "metric_TMA_Frontend_Bound(%) [Programmable]", Formula: "gp", VariantOf: base.LegacyName}
+	report := []PerfspectMetric{{MetricName: "Frontend_Bound", Origin: "perfmon"}}
+	perfmon := []PerfmonMetric{base, variant}
+
+	got, err := loadPerfmonMetrics(report, perfmon, nil, nil, Metadata{X86Metadata: X86Metadata{SupportsFixedTMA: true}})
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Equal(t, "fixed", got[0].Formula)
+
+	got, err = loadPerfmonMetrics(report, perfmon, nil, nil, Metadata{})
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Equal(t, "gp", got[0].Formula)
+	assert.Equal(t, base.MetricName, got[0].MetricName)
+	assert.Equal(t, base.LegacyName, got[0].LegacyName)
+
+	alt := []PerfmonMetric{{MetricName: "Frontend_Bound", LegacyName: base.LegacyName, Formula: "alt"}}
+	got, err = loadPerfmonMetrics(report, perfmon, nil, alt, Metadata{})
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Equal(t, "alt", got[0].Formula)
 }
 
 func TestMetricsAndGroupsOverride(t *testing.T) {
