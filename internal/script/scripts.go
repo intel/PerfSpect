@@ -2378,8 +2378,8 @@ while [ "$j" -lt "$total" ]; do
     j=$((j+1))
 done
 
-# Pass 3 - stripped binaries. perf reports their samples as raw addresses, which match
-# objdump's, so each sampled instruction is looked up in a full disassembly instead.
+# Pass 3 - stripped binaries. perf reports their samples as raw addresses, so each sampled
+# instruction is looked up in a full disassembly instead.
 STRIPPED_ADDRS="$WORKDIR/stripped_addrs.tsv"
 LC_ALL=C awk -F'|' '
     NF >= 4 && $1 ~ /[0-9]+\.[0-9]+%/ {
@@ -2422,14 +2422,36 @@ if [ -s "$STRIPPED_ADDRS" ] && command -v objdump >/dev/null 2>&1; then
     disasm_one() {
         local idx="$1" dso="$2" path="$3"
         local file="${symfs}${path}"
+        local segs="$WORKDIR/segs_$idx.txt"
         [ -f "$file" ] || return 0
+        # perf's raw addresses are file offsets; objdump's are link-time vaddrs. They differ
+        # in a non-PIE executable, so objdump addresses are translated via LOAD segments.
+        timeout 30 readelf -lW "$file" 2>/dev/null | awk '$1 == "LOAD" { print $2, $3, $5 }' > "$segs"
         {
             echo "dso=$dso"
-            timeout 120 objdump -d --no-show-raw-insn "$file" 2>/dev/null | LC_ALL=C awk -v want="$dso" -v addrs="$STRIPPED_ADDRS" '
+            timeout 120 objdump -d --no-show-raw-insn "$file" 2>/dev/null | LC_ALL=C awk -v want="$dso" -v addrs="$STRIPPED_ADDRS" -v segs="$segs" '
+                function hex2num(s,  n, i) {
+                    s = tolower(s)
+                    sub(/^0x/, "", s)
+                    n = 0
+                    for (i = 1; i <= length(s); i++) n = n * 16 + index("0123456789abcdef", substr(s, i, 1)) - 1
+                    return n
+                }
+                function num2hex(n,  s) {
+                    if (n == 0) return "0"
+                    s = ""
+                    while (n > 0) { s = substr("0123456789abcdef", n % 16 + 1, 1) s; n = int(n / 16) }
+                    return s
+                }
                 BEGIN {
                     while ((getline l < addrs) > 0) {
                         split(l, f, "\t")
                         if (f[1] == want) hot[f[2]] = 1
+                    }
+                    while ((getline l < segs) > 0) {
+                        split(l, f, " ")
+                        nseg++
+                        soff[nseg] = hex2num(f[1]); svaddr[nseg] = hex2num(f[2]); ssize[nseg] = hex2num(f[3])
                     }
                     fp = 0
                 }
@@ -2441,8 +2463,15 @@ if [ -s "$STRIPPED_ADDRS" ] && command -v objdump >/dev/null 2>&1; then
                     insn = substr(line, c + 1)
                     gsub(/^[[:space:]]+|[[:space:]]+$/, "", insn)
                     if (insn == "") next
+                    key = addr
+                    sub(/^0+/, "", key)
+                    if (key == "") key = "0"
+                    a = hex2num(addr)
+                    for (s = 1; s <= nseg; s++) {
+                        if (a >= svaddr[s] && a < svaddr[s] + ssize[s]) { key = num2hex(a - svaddr[s] + soff[s]); break }
+                    }
                     if (insn ~ /mov[bwlq]?[[:space:]]+%rsp,[[:space:]]*%rbp/) fp = 1
-                    if (addr in hot) print addr "\t" fp "\t" insn
+                    if (key in hot) print key "\t" fp "\t" insn
                     if (insn ~ /^(leave|ret)/ || insn ~ /pop[bwlq]?[[:space:]]+%rbp/) fp = 0
                 }
             '

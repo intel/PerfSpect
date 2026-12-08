@@ -4,6 +4,7 @@
 package script
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -107,8 +108,9 @@ func TestHotCodeSelectionSumsAcrossComms(t *testing.T) {
 	})
 }
 
-// TestHotCodeStrippedDisassembly runs the stripped-binary pass with perf and objdump
-// stubbed, checking address matching, the frame-pointer walk and ambiguous basenames.
+// TestHotCodeStrippedDisassembly runs the stripped-binary pass with perf, readelf and
+// objdump stubbed, checking address matching, the frame-pointer walk, ambiguous basenames
+// and the translation of objdump vaddrs to the file offsets perf reports.
 func TestHotCodeStrippedDisassembly(t *testing.T) {
 	for _, tool := range []string{"bash", "awk", "sort", "timeout"} {
 		if _, err := exec.LookPath(tool); err != nil {
@@ -125,51 +127,67 @@ func TestHotCodeStrippedDisassembly(t *testing.T) {
 		t.Fatalf("stripped pass not found in rendered script (start %d, end %d)", a, b)
 	}
 
-	dir := t.TempDir()
-	bin := filepath.Join(dir, "bin")
-	if err := os.Mkdir(bin, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	app := filepath.Join(dir, "app")
-	write := func(path, body string, mode os.FileMode) {
-		t.Helper()
-		if err := os.WriteFile(path, []byte(body), mode); err != nil {
-			t.Fatal(err)
-		}
-	}
-	write(app, "", 0o600)
-	write(filepath.Join(dir, "report.txt"), strings.Join([]string{
-		"     50.00%|app|app|[.] 0x0000000000001004",
-		"     20.00%|app|app|[.] 0x0000000000001010",
-		"     10.00%|app|dup.so|[.] 0x0000000000000100",
-		"      5.00%|app|libc.so.6|[.] memcpy",
-		"      1.00%|app|[unknown]|[.] 0x0000000000000042",
-		"",
-	}, "\n"), 0o600)
-	// perf report -v: full paths. dup.so resolves to two paths, so it must be skipped.
-	write(filepath.Join(bin, "perf"), "#!/bin/sh\ncat <<'X'\n"+
-		"    70.00%|"+app+"\n    5.00%|/a/dup.so\n    5.00%|/b/dup.so\nX\n", 0o700) // #nosec G306
-	write(filepath.Join(bin, "objdump"), "#!/bin/sh\ncat <<'X'\n"+
-		"0000000000001000 <.text>:\n"+
-		"    1000:\tpush   %rbp\n"+
-		"    1001:\tmov    %rsp,%rbp\n"+
-		"    1004:\tmov    %rbx,-0x8(%rbp)\n"+
-		"    1008:\tpop    %rbp\n"+
-		"    1009:\tret\n"+
-		"    1010:\tmov    %fs:0x28,%rax\n"+
-		"X\n", 0o700) // #nosec G306
+	// perf reports 0x1004 and 0x1010 in every case; base is where objdump places them.
+	for _, tc := range []struct {
+		name    string
+		readelf string
+		base    int
+	}{
+		{"pie", "  LOAD 0x001000 0x0000000000001000 0x0000000000001000 0x000020 0x000020 R E 0x1000\n", 0x1000},
+		{"non-pie", "  LOAD 0x000000 0x0000000000400000 0x0000000000400000 0x0004f0 0x0004f0 R   0x1000\n" +
+			"  LOAD 0x001000 0x0000000000401000 0x0000000000401000 0x000020 0x000020 R E 0x1000\n", 0x401000},
+		{"no readelf output", "", 0x1000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			bin := filepath.Join(dir, "bin")
+			if err := os.Mkdir(bin, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			app := filepath.Join(dir, "app")
+			write := func(path, body string, mode os.FileMode) {
+				t.Helper()
+				if err := os.WriteFile(path, []byte(body), mode); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(app, "", 0o600)
+			write(filepath.Join(dir, "report.txt"), strings.Join([]string{
+				"     50.00%|app|app|[.] 0x0000000000001004",
+				"     20.00%|app|app|[.] 0x0000000000001010",
+				"     10.00%|app|dup.so|[.] 0x0000000000000100",
+				"      5.00%|app|libc.so.6|[.] memcpy",
+				"      1.00%|app|[unknown]|[.] 0x0000000000000042",
+				"",
+			}, "\n"), 0o600)
+			// perf report -v: full paths. dup.so resolves to two paths, so it must be skipped.
+			write(filepath.Join(bin, "perf"), "#!/bin/sh\ncat <<'X'\n"+
+				"    70.00%|"+app+"\n    5.00%|/a/dup.so\n    5.00%|/b/dup.so\nX\n", 0o700) // #nosec G306
+			write(filepath.Join(bin, "readelf"), "#!/bin/sh\ncat <<'X'\n"+tc.readelf+"X\n", 0o700) // #nosec G306
+			insn := func(off int, text string) string { return fmt.Sprintf("  %6x:\t%s\n", tc.base+off, text) }
+			write(filepath.Join(bin, "objdump"), "#!/bin/sh\ncat <<'X'\n"+
+				fmt.Sprintf("%016x <.text>:\n", tc.base)+
+				insn(0x0, "push   %rbp")+
+				insn(0x1, "mov    %rsp,%rbp")+
+				insn(0x4, "mov    %rbx,-0x8(%rbp)")+
+				insn(0x8, "pop    %rbp")+
+				insn(0x9, "ret")+
+				insn(0x10, "mov    %fs:0x28,%rax")+
+				"X\n", 0o700) // #nosec G306
 
-	script := "export PATH=\"$1/bin:$PATH\"\nWORKDIR=\"$1\"\nREPORT_OUT=\"$1/report.txt\"\n" +
-		"PERF_CMD=perf\nPERF_DATA=x\nSYMFS_ARG=\"\"\nsymfs=\"\"\njobs=2\n" + rendered[a:b]
-	out, err := exec.Command("bash", "-c", script, "stripped", dir).CombinedOutput() // #nosec G204
-	if err != nil {
-		t.Fatalf("stripped pass failed: %v\n%s", err, out)
-	}
-	want := "########## stripped_0 ##########\ndso=app\n" +
-		"1004\t1\tmov    %rbx,-0x8(%rbp)\n" +
-		"1010\t0\tmov    %fs:0x28,%rax\n"
-	if string(out) != want {
-		t.Errorf("output =\n%q\nwant\n%q", out, want)
+			script := "export PATH=\"$1/bin:$PATH\"\nWORKDIR=\"$1\"\nREPORT_OUT=\"$1/report.txt\"\n" +
+				"PERF_CMD=perf\nPERF_DATA=x\nSYMFS_ARG=\"\"\nsymfs=\"\"\njobs=2\n" + rendered[a:b]
+			out, err := exec.Command("bash", "-c", script, "stripped", dir).CombinedOutput() // #nosec G204
+			if err != nil {
+				t.Fatalf("stripped pass failed: %v\n%s", err, out)
+			}
+			want := "########## stripped_0 ##########\ndso=app\n" +
+				"1004\t1\tmov    %rbx,-0x8(%rbp)\n" +
+				"1010\t0\tmov    %fs:0x28,%rax\n"
+			if string(out) != want {
+				t.Errorf("output =\n%q\nwant\n%q", out, want)
+			}
+		})
 	}
 }
 
