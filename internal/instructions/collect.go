@@ -101,8 +101,7 @@ const (
 	// ReasonStripped is an ordinary binary built without a symbol table.
 	ReasonStripped UnannotatableReason = "stripped"
 	// ReasonJIT is code generated at runtime by a JIT such as the JVM or V8. Annotating
-	// it requires the runtime to emit a jitdump and "perf inject --jit" to fold the
-	// resulting ELF images into the recording, which this command does not yet do.
+	// it requires --jit and a runtime that emits a jitdump.
 	ReasonJIT UnannotatableReason = "jit"
 	// ReasonKernel is kernel-resident code, which needs kernel symbols enabled.
 	ReasonKernel UnannotatableReason = "kernel"
@@ -122,7 +121,7 @@ func (r UnannotatableReason) Advice() string {
 	case ReasonStripped:
 		return "rebuild with symbols (-g) or install the matching debug symbol package"
 	case ReasonJIT:
-		return "JIT-compiled code; per-symbol analysis of it is not supported yet"
+		return "JIT-compiled code; pass --jit and launch the runtime with jitdump enabled (for the JVM, -agentpath:<path>/libperf-jvmti.so)"
 	case ReasonKernel:
 		return "pass --kernel, and provide a vmlinux with debug info"
 	case ReasonPseudoDSO:

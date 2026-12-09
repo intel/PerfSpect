@@ -189,7 +189,7 @@ instructions. That is deliberately not the same ordering as `HOT%`: a symbol can
 spilling almost nothing, or carry dense spill code while being too cold to matter.
 
 > [!NOTE]
-> Two caveats worth understanding before acting on the output. First, `STACK%` is weighted by samples
+> Three caveats worth understanding before acting on the output. First, `STACK%` is weighted by samples
 > rather than by instruction count, so a symbol can contain a lot of spill code and still report a
 > low `STACK%` when something else in it is the real bottleneck. Second, per-symbol analysis needs
 > symbols. Stripped binaries are disassembled with `objdump` instead and reported per process and
@@ -230,11 +230,12 @@ appearing to succeed.
 A JVM also generates thousands of individually tiny symbols, so raise `--top` well above
 the default for Java workloads; 200 is a reasonable starting point.
 
-Two register-pressure tables are produced. **Register Pressure** has one row per compiled
-instance, which is the ground truth. **Register Pressure by Symbol** collapses those into
-one row per symbol, which matters for JIT workloads: each process compiles its own copy of
-a method, and a tiered JIT recompiles hot methods, so a single Java method can occupy a
-dozen rows that each look unremarkable.
+Two register-pressure tables cover symbolized code. **Register Pressure** has one row per
+compiled instance, which is the ground truth. **Register Pressure by Symbol** collapses those
+into one row per symbol, which matters for JIT workloads: each process compiles its own copy
+of a method, and a tiered JIT recompiles hot methods, so a single Java method can occupy a
+dozen rows that each look unremarkable. A third, **Register Pressure (Stripped Binaries)**,
+holds the per-process rows for stripped binaries described above.
 
 The two metric families combine differently in that view: `HOT%` and `GSTK%` are shares of
 the whole profile and are summed, while `STACK%`, `SPILL%` and the rest are shares of an
@@ -244,8 +245,8 @@ symbol that has nothing of the sort.
 
 An **APX Benefit Estimate** section is reported alongside them, projecting what Intel APX
 might recover by scaling the observed GP spill cost and adding an uplift for code patterns
-APX encodes more compactly (NDD, CCMP, PUSH2/POP2). It is derived from the same per-symbol
-spill figures, so it needs no separate flag.
+APX encodes more compactly (NDD, CCMP, PUSH2/POP2). It is derived from the same spill
+figures, stripped binaries included, so it needs no separate flag.
 
 > [!NOTE]
 > The estimate is a projection from a heuristic model, not a measurement. Its coefficients
