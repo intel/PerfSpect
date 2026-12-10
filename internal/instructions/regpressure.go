@@ -9,20 +9,6 @@ import (
 	"strings"
 )
 
-// Pressure tier thresholds, expressed as a percentage of annotated sample weight landing
-// on stack-memory instructions.
-const (
-	TierHighThreshold = 15.0
-	TierMedThreshold  = 5.0
-)
-
-// Pressure tier labels.
-const (
-	TierHigh = "HIGH"
-	TierMed  = "MED"
-	TierLow  = "LOW"
-)
-
 // HotInstruction is a stack-memory instruction and the sample weight attributed to it.
 type HotInstruction struct {
 	Mnemonic string
@@ -51,18 +37,6 @@ type RegPressure struct {
 
 	// HotInstructions lists the heaviest stack-memory instructions, descending by weight.
 	HotInstructions []HotInstruction
-}
-
-// Tier classifies the symbol's register pressure for display.
-func (p RegPressure) Tier() string {
-	switch {
-	case p.StackPct >= TierHighThreshold:
-		return TierHigh
-	case p.StackPct >= TierMedThreshold:
-		return TierMed
-	default:
-		return TierLow
-	}
 }
 
 var (

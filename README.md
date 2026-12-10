@@ -204,9 +204,9 @@ the runtime's jitdump into the recording, so each JIT-compiled method becomes an
 annotatable binary and appears in the table under its real name:
 
 ```text
-GSTK%  HOT%   STACK%  SPILL%  RELD%  GP%    PRES  Symbol
-9.44   43.72  21.59   10.55   11.05  21.59  HIGH  CryptoBench.crypt(java.lang.String)
-2.18   19.80  11.02   5.51    5.51   0.00   MED   RandomStringUtils.generate()
+GSTK%  HOT%   STACK%  SPILL%  RELD%  GP%    Symbol
+9.44   43.72  21.59   10.55   11.05  21.59  CryptoBench.crypt(java.lang.String)
+2.18   19.80  11.02   5.51    5.51   0.00   RandomStringUtils.generate()
 ```
 
 The runtime has to emit that jitdump, which **cannot be enabled on an already-running

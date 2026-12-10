@@ -85,18 +85,15 @@ func TestAggregateBySymbolRanksByCombinedImpact(t *testing.T) {
 	}
 }
 
-func TestAggregateBySymbolTierRecomputed(t *testing.T) {
-	// The tier must follow the combined StackPct, not any single instance's.
+func TestAggregateBySymbolStackPctWeighted(t *testing.T) {
+	// The combined StackPct is weighted by instance heat, not taken from any one instance.
 	symbols := []AnalyzedSymbol{
 		{Symbol: Symbol{Name: "s", DSO: "a.so", HotPct: 1.0}, Pressure: RegPressure{StackPct: 40}},
 		{Symbol: Symbol{Name: "s", DSO: "b.so", HotPct: 9.0}, Pressure: RegPressure{StackPct: 2}},
 	}
 	got := AggregateBySymbol(symbols)
-	// weighted mean = (40*1 + 2*9) / 10 = 5.8 -> MED, not the HIGH of the first instance
+	// weighted mean = (40*1 + 2*9) / 10 = 5.8
 	checkPct(t, "StackPct", got[0].Pressure.StackPct, 5.8)
-	if tier := got[0].Pressure.Tier(); tier != TierMed {
-		t.Errorf("Tier() = %q, want %q", tier, TierMed)
-	}
 }
 
 func TestAggregateBySymbolAllCold(t *testing.T) {

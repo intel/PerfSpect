@@ -11,21 +11,13 @@ import (
 	"perfspect/internal/table"
 )
 
-// Tier cell styling. Pressure tiers are the one judgement the table makes, so they are the
-// only thing colored; everything else stays neutral so the numbers remain readable.
-const (
-	tierHighStyle = "background-color:#f8d7da;font-weight:bold"
-	tierMedStyle  = "background-color:#fff3cd"
-	tierLowStyle  = ""
-)
-
 // Columns rendered in a monospace face, because they hold symbol names or assembly.
 var monospaceColumns = map[string]bool{
 	"Symbol": true,
 }
 
 // registerPressureHTMLRenderer renders the per-symbol register-pressure table, keeping
-// line breaks in the hot stack instructions cell and highlighting the pressure tier.
+// line breaks in the hot stack instructions cell.
 func registerPressureHTMLRenderer(tableValues table.TableValues, targetName string) string {
 	if len(tableValues.Fields) == 0 || len(tableValues.Fields[0].Values) == 0 {
 		return `<p>` + htmltemplate.HTMLEscapeString(tableValues.NoDataFound) + `</p>`
@@ -51,8 +43,6 @@ func registerPressureHTMLRenderer(tableValues table.TableValues, targetName stri
 
 			style := ""
 			switch {
-			case field.Name == "PRES":
-				style = tierStyle(value)
 			case field.Name == "Hot Stack Instructions", field.Name == "DSOs":
 				// Stored on one line for the text formats; expand to one instruction per
 				// line here. Replacing after escaping is safe: the separator contains no
@@ -72,17 +62,6 @@ func registerPressureHTMLRenderer(tableValues table.TableValues, targetName stri
 	// Descriptions must be passed explicitly: RenderHTMLTable supplies none, which would
 	// drop every column's hover text that this table takes care to define.
 	return report.RenderHTMLTableWithDescriptions(headers, descriptions, values, "pure-table pure-table-striped", tableValueStyles)
-}
-
-func tierStyle(tier string) string {
-	switch strings.TrimSpace(tier) {
-	case "HIGH":
-		return tierHighStyle
-	case "MED":
-		return tierMedStyle
-	default:
-		return tierLowStyle
-	}
 }
 
 // collectionInfoHTMLRenderer renders the collection summary as name/value rows. It exists

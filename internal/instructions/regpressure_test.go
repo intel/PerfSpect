@@ -29,25 +29,24 @@ func TestAnalyzeRegPressureAgainstReference(t *testing.T) {
 		gpRegs    int
 		simdRegs  int
 		insnCount int
-		tier      string
 	}{
 		{
 			fixture: "annotate_gp_pressure.stdio",
 			stack:   91.3791, spill: 33.3433, reload: 58.0358,
 			gp: 91.3791, simd: 0.0000, unknown: 0.0000,
-			gpRegs: 14, simdRegs: 0, insnCount: 148, tier: TierHigh,
+			gpRegs: 14, simdRegs: 0, insnCount: 148,
 		},
 		{
 			fixture: "annotate_simd_pressure.stdio",
 			stack:   3.5200, spill: 3.5200, reload: 0.0000,
 			gp: 0.0000, simd: 3.5200, unknown: 0.0000,
-			gpRegs: 6, simdRegs: 16, insnCount: 192, tier: TierLow,
+			gpRegs: 6, simdRegs: 16, insnCount: 192,
 		},
 		{
 			fixture: "annotate_light_loop.stdio",
 			stack:   0.0000, spill: 0.0000, reload: 0.0000,
 			gp: 0.0000, simd: 0.0000, unknown: 0.0000,
-			gpRegs: 8, simdRegs: 0, insnCount: 26, tier: TierLow,
+			gpRegs: 8, simdRegs: 0, insnCount: 26,
 		},
 	}
 
@@ -71,9 +70,6 @@ func TestAnalyzeRegPressureAgainstReference(t *testing.T) {
 			}
 			if got.InsnCount != tc.insnCount {
 				t.Errorf("InsnCount = %d, want %d", got.InsnCount, tc.insnCount)
-			}
-			if got.Tier() != tc.tier {
-				t.Errorf("Tier() = %q, want %q", got.Tier(), tc.tier)
 			}
 		})
 	}
@@ -331,9 +327,6 @@ func TestAnalyzeRegPressureEmptyInput(t *testing.T) {
 	got := analyzeRegPressure(nil, 5)
 	if got.StackPct != 0 || got.InsnCount != 0 {
 		t.Errorf("empty input produced %+v, want zero value", got)
-	}
-	if got.Tier() != TierLow {
-		t.Errorf("Tier() = %q, want %q", got.Tier(), TierLow)
 	}
 }
 

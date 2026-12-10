@@ -182,7 +182,7 @@ func registerPressureTableValues(outputs map[string]script.ScriptOutput) []table
 
 	var (
 		gstk, hot, stack, spill, reload []string
-		gp, simd, unknown, tier         []string
+		gp, simd, unknown               []string
 		symbol, dso, gpRegs, simdRegs   []string
 		insnCount, hotInsns             []string
 	)
@@ -196,7 +196,6 @@ func registerPressureTableValues(outputs map[string]script.ScriptOutput) []table
 		gp = append(gp, pct(p.GPPct))
 		simd = append(simd, pct(p.SIMDPct))
 		unknown = append(unknown, pct(p.UnknownPct))
-		tier = append(tier, p.Tier())
 		symbol = append(symbol, s.Name)
 		dso = append(dso, s.DSO)
 		gpRegs = append(gpRegs, strconv.Itoa(p.GPRegsUsed))
@@ -214,7 +213,6 @@ func registerPressureTableValues(outputs map[string]script.ScriptOutput) []table
 		{Name: "GP%", Description: "portion of stack traffic attributed to general-purpose registers", Values: gp},
 		{Name: "SIMD%", Description: "portion of stack traffic attributed to vector registers", Values: simd},
 		{Name: "UNK%", Description: "stack traffic whose direction could not be determined", Values: unknown},
-		{Name: "PRES", Description: fmt.Sprintf("pressure tier: HIGH >= %.0f%% STACK, MED >= %.0f%%, else LOW", instructions.TierHighThreshold, instructions.TierMedThreshold), Values: tier},
 		{Name: "Symbol", Values: symbol},
 		{Name: "DSO", Values: dso},
 		{Name: "GP Regs", Description: "distinct general-purpose registers referenced in this symbol", Values: gpRegs},
@@ -231,7 +229,7 @@ func registerPressureStrippedTableValues(outputs map[string]script.ScriptOutput)
 
 	var (
 		gstk, hot, stack, spill, reload []string
-		gp, simd, unknown, tier         []string
+		gp, simd, unknown               []string
 		comm, dso, insnCount, hotInsns  []string
 	)
 	for _, s := range result.Stripped {
@@ -244,7 +242,6 @@ func registerPressureStrippedTableValues(outputs map[string]script.ScriptOutput)
 		gp = append(gp, pct(p.GPPct))
 		simd = append(simd, pct(p.SIMDPct))
 		unknown = append(unknown, pct(p.UnknownPct))
-		tier = append(tier, p.Tier())
 		comm = append(comm, s.Comm)
 		dso = append(dso, s.DSO)
 		insnCount = append(insnCount, strconv.Itoa(p.InsnCount))
@@ -260,7 +257,6 @@ func registerPressureStrippedTableValues(outputs map[string]script.ScriptOutput)
 		{Name: "GP%", Description: "portion of stack traffic attributed to general-purpose registers", Values: gp},
 		{Name: "SIMD%", Description: "portion of stack traffic attributed to vector registers", Values: simd},
 		{Name: "UNK%", Description: "stack traffic whose direction could not be determined", Values: unknown},
-		{Name: "PRES", Description: fmt.Sprintf("pressure tier: HIGH >= %.0f%% STACK, MED >= %.0f%%, else LOW", instructions.TierHighThreshold, instructions.TierMedThreshold), Values: tier},
 		{Name: "Process", Description: "command name (comm) of the sampled process", Values: comm},
 		{Name: "DSO", Description: "stripped binary the samples landed in", Values: dso},
 		{Name: "Instructions", Description: "distinct sampled instructions classified", Values: insnCount},
@@ -456,7 +452,7 @@ func registerPressureBySymbolTableValues(outputs map[string]script.ScriptOutput)
 
 	var (
 		gstk, hot, stack, spill, reload []string
-		gp, simd, unknown, tier         []string
+		gp, simd, unknown               []string
 		symbol, instances, dsos         []string
 		gpRegs, insnCount               []string
 	)
@@ -470,7 +466,6 @@ func registerPressureBySymbolTableValues(outputs map[string]script.ScriptOutput)
 		gp = append(gp, pct(p.GPPct))
 		simd = append(simd, pct(p.SIMDPct))
 		unknown = append(unknown, pct(p.UnknownPct))
-		tier = append(tier, p.Tier())
 		symbol = append(symbol, a.Name)
 		instances = append(instances, strconv.Itoa(a.Instances))
 		dsos = append(dsos, formatDSOs(a.DSOs))
@@ -487,7 +482,6 @@ func registerPressureBySymbolTableValues(outputs map[string]script.ScriptOutput)
 		{Name: "GP%", Description: "weighted-average portion of stack traffic attributed to general-purpose registers", Values: gp},
 		{Name: "SIMD%", Description: "weighted-average portion of stack traffic attributed to vector registers", Values: simd},
 		{Name: "UNK%", Description: "weighted-average stack traffic whose direction could not be determined", Values: unknown},
-		{Name: "PRES", Description: "pressure tier, recomputed from the combined STACK%", Values: tier},
 		{Name: "Symbol", Values: symbol},
 		{Name: "Instances", Description: "compiled copies analyzed. Greater than one when several processes each compiled the method, or a tiered JIT recompiled it", Values: instances},
 		{Name: "DSOs", Description: "binaries the instances came from, heaviest first", Values: dsos},
