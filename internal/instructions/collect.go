@@ -177,9 +177,8 @@ func (r Result) LostHotPct() float64 {
 }
 
 // Analyze parses the hot-code collection script's output and classifies every annotated
-// symbol, ranked by GlobalStackPct. maxHot caps the hot stack instructions kept per
-// symbol; pass 0 to skip.
-func Analyze(scriptStdout string, maxHot int) (Result, error) {
+// symbol, ranked by GlobalStackPct.
+func Analyze(scriptStdout string) (Result, error) {
 	sections := extract.GetSectionsFromOutput(scriptStdout)
 
 	var result Result
@@ -238,7 +237,7 @@ func Analyze(scriptStdout string, maxHot int) (Result, error) {
 		if err != nil {
 			return result, err
 		}
-		pressure, apx := analyzeInstructions(insns, maxHot)
+		pressure, apx := analyzeInstructions(insns)
 		if pressure.InsnCount == 0 {
 			// Selected as hot but nothing to classify: stripped, or annotation failed.
 			result.Unannotated = append(result.Unannotated, s)
@@ -267,7 +266,7 @@ func Analyze(scriptStdout string, maxHot int) (Result, error) {
 		return a.Name < b.Name
 	})
 	// Stripped samples that matched a disassembled instruction are analyzed, not lost.
-	stripped, matched := analyzeStripped(reported, parseStripped(sections), maxHot)
+	stripped, matched := analyzeStripped(reported, parseStripped(sections))
 	result.Stripped = stripped
 	if len(matched) > 0 {
 		kept := result.Unannotated[:0]

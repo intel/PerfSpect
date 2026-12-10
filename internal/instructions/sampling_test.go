@@ -43,7 +43,7 @@ func TestPrecision(t *testing.T) {
 
 func TestAnalyzeReadsPreciseIP(t *testing.T) {
 	out := "########## perf_event ##########\ncycles:u\n########## precise_ip ##########\n\n"
-	result, err := Analyze(out, 0)
+	result, err := Analyze(out)
 	if err != nil {
 		t.Fatal(err)
 	}

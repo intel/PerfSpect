@@ -32,9 +32,7 @@ func AggregateBySymbol(symbols []AnalyzedSymbol) []SymbolAggregate {
 		wStack, wSpill, wReload, wGP, wSIMD, wUnk, weight float64
 		// plain sums, used only when every instance carried zero weight
 		sStack, sSpill, sReload, sGP, sSIMD, sUnk float64
-		// the heaviest instance, whose hot instructions represent the group
-		topHot float64
-		dsoHot map[string]float64
+		dsoHot                                    map[string]float64
 	}
 	groups := make(map[string]*acc)
 	order := []string{}
@@ -76,11 +74,6 @@ func AggregateBySymbol(symbols []AnalyzedSymbol) []SymbolAggregate {
 		a.agg.Pressure.SIMDRegsUsed = max(a.agg.Pressure.SIMDRegsUsed, p.SIMDRegsUsed)
 		a.agg.Pressure.InsnCount = max(a.agg.Pressure.InsnCount, p.InsnCount)
 		a.agg.Pressure.UsesFramePointer = a.agg.Pressure.UsesFramePointer || p.UsesFramePointer
-
-		if s.HotPct >= a.topHot {
-			a.topHot = s.HotPct
-			a.agg.Pressure.HotInstructions = p.HotInstructions
-		}
 	}
 
 	out := make([]SymbolAggregate, 0, len(groups))

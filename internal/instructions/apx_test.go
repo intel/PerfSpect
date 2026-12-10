@@ -42,7 +42,7 @@ func TestAnalyzeAPXAgainstReference(t *testing.T) {
 // counters must not change any register-pressure figure.
 func TestAnalyzeAPXDoesNotPerturbRegPressure(t *testing.T) {
 	insns := loadFixture(t, "annotate_gp_pressure.stdio")
-	p := analyzeRegPressure(insns, 0)
+	p := analyzeRegPressure(insns)
 	if d := p.StackPct - 91.3791; math.Abs(d) > tolerance {
 		t.Errorf("StackPct = %.4f, want 91.3791 (unchanged by the APX pass)", p.StackPct)
 	}

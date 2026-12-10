@@ -16,8 +16,8 @@ var monospaceColumns = map[string]bool{
 	"Symbol": true,
 }
 
-// registerPressureHTMLRenderer renders the per-symbol register-pressure table, keeping
-// line breaks in the hot stack instructions cell.
+// registerPressureHTMLRenderer renders the register-pressure tables, keeping line breaks
+// in the DSOs cell.
 func registerPressureHTMLRenderer(tableValues table.TableValues, targetName string) string {
 	if len(tableValues.Fields) == 0 || len(tableValues.Fields[0].Values) == 0 {
 		return `<p>` + htmltemplate.HTMLEscapeString(tableValues.NoDataFound) + `</p>`
@@ -43,9 +43,9 @@ func registerPressureHTMLRenderer(tableValues table.TableValues, targetName stri
 
 			style := ""
 			switch {
-			case field.Name == "Hot Stack Instructions", field.Name == "DSOs":
-				// Stored on one line for the text formats; expand to one instruction per
-				// line here. Replacing after escaping is safe: the separator contains no
+			case field.Name == "DSOs":
+				// Stored on one line for the text formats; expand to one DSO per line
+				// here. Replacing after escaping is safe: the separator contains no
 				// characters that HTML escaping alters.
 				escaped = strings.ReplaceAll(escaped, cellListSeparator, "\n")
 				style = "font-family:monospace;white-space:pre-wrap"

@@ -5,16 +5,8 @@ package instructions
 
 import (
 	"regexp"
-	"sort"
 	"strings"
 )
-
-// HotInstruction is a stack-memory instruction and the sample weight attributed to it.
-type HotInstruction struct {
-	Mnemonic string
-	Text     string
-	Pct      float64
-}
 
 // RegPressure is the register-pressure profile of one symbol, as shares of its annotated
 // sample weight. StackPct can exceed 100: a read-modify-write such as "xor %r15,-0x50(%rbp)"
@@ -34,9 +26,6 @@ type RegPressure struct {
 	// UsesFramePointer records whether rbp was detected as a frame pointer. When false,
 	// rbp-relative accesses are not treated as stack traffic.
 	UsesFramePointer bool
-
-	// HotInstructions lists the heaviest stack-memory instructions, descending by weight.
-	HotInstructions []HotInstruction
 }
 
 var (
@@ -47,7 +36,7 @@ var (
 
 // analyzeInstructions derives the register-pressure profile and APX signals in one pass,
 // so both agree on which lines count as instructions, the population both divide by.
-func analyzeInstructions(insns []Instruction, maxHot int) (RegPressure, APXSignals) {
+func analyzeInstructions(insns []Instruction) (RegPressure, APXSignals) {
 	useRBP := detectFramePointer(insns)
 	apx := newAPXState()
 
@@ -57,7 +46,6 @@ func analyzeInstructions(insns []Instruction, maxHot int) (RegPressure, APXSigna
 	)
 	gpSeen := make(map[string]struct{})
 	simdSeen := make(map[string]struct{})
-	hotWeight := make(map[HotInstruction]float64)
 
 	// Stack-canary state. The canary is loaded via a segment override, stashed at a fixed
 	// frame slot, and compared on exit. None of that is allocator spill traffic, so the
@@ -108,9 +96,7 @@ func analyzeInstructions(insns []Instruction, maxHot int) (RegPressure, APXSigna
 		collectRegs(text, useRBP, gpSeen, simdSeen)
 		apx.observe(text, mn, w, in.Addr, in.HasAddr)
 
-		if tally.add(text, mn, w, useRBP) && maxHot > 0 {
-			hotWeight[HotInstruction{Mnemonic: mn, Text: text}] += w
-		}
+		tally.add(text, mn, w, useRBP)
 	}
 
 	p := tally.pressure()
@@ -118,9 +104,6 @@ func analyzeInstructions(insns []Instruction, maxHot int) (RegPressure, APXSigna
 	p.SIMDRegsUsed = len(simdSeen)
 	p.InsnCount = insnCount
 	p.UsesFramePointer = useRBP
-	if maxHot > 0 {
-		p.HotInstructions = rankHot(hotWeight, tally.total, maxHot)
-	}
 	return p, apx.signals(tally.total, insnCount)
 }
 
@@ -191,32 +174,6 @@ func (t stackTally) pressure() RegPressure {
 		SIMDPct:    t.simd / base * 100,
 		UnknownPct: t.unk / base * 100,
 	}
-}
-
-// rankHot returns the heaviest instructions, descending by weight, with percentages
-// relative to the symbol's total annotated weight.
-func rankHot(weights map[HotInstruction]float64, annTotal float64, limit int) []HotInstruction {
-	if len(weights) == 0 {
-		return nil
-	}
-	hot := make([]HotInstruction, 0, len(weights))
-	for h, w := range weights {
-		if annTotal > 0 {
-			h.Pct = w / annTotal * 100
-		}
-		hot = append(hot, h)
-	}
-	// Sort by weight descending, then by text so equal weights order deterministically.
-	sort.Slice(hot, func(i, j int) bool {
-		if hot[i].Pct != hot[j].Pct {
-			return hot[i].Pct > hot[j].Pct
-		}
-		return hot[i].Text < hot[j].Text
-	})
-	if len(hot) > limit {
-		hot = hot[:limit]
-	}
-	return hot
 }
 
 // detectFramePointer reports whether the symbol establishes rbp as a frame pointer, by

@@ -85,7 +85,7 @@ func buildScriptOutput(t *testing.T, annotateFixture string) string {
 }
 
 func TestAnalyzeEndToEnd(t *testing.T) {
-	result, err := Analyze(buildScriptOutput(t, "annotate_gp_pressure.stdio"), 5)
+	result, err := Analyze(buildScriptOutput(t, "annotate_gp_pressure.stdio"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +134,7 @@ func TestAnalyzeReportsStrippedSymbols(t *testing.T) {
 		"",
 	}, "\n")
 
-	result, err := Analyze(out, 0)
+	result, err := Analyze(out)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +171,7 @@ func TestAnalyzeRanksByGlobalStackPct(t *testing.T) {
 		"########## annotate_1 ##########", "sym=gp_pressure", "dso=workload", gp,
 	}, "\n")
 
-	result, err := Analyze(out, 0)
+	result, err := Analyze(out)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +200,7 @@ func TestAnalyzeDedupesSymbolAcrossComms(t *testing.T) {
 		"########## annotate_1 ##########", "sym=gp_pressure", "dso=workload", gp,
 	}, "\n")
 
-	result, err := Analyze(out, 0)
+	result, err := Analyze(out)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +217,7 @@ func TestAnalyzeDedupesSymbolAcrossComms(t *testing.T) {
 }
 
 func TestAnalyzeEmptyInput(t *testing.T) {
-	result, err := Analyze("", 0)
+	result, err := Analyze("")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,7 +254,7 @@ func TestAnalyzeReportsUnresolvedSymbols(t *testing.T) {
 		"1.50\tother-app\t0x0000000000001234",
 	}, "\n")
 
-	result, err := Analyze(out, 0)
+	result, err := Analyze(out)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -350,7 +350,7 @@ func TestJITStatusReporting(t *testing.T) {
 	jitBody := readFixture(t, "annotate_gp_pressure.stdio")
 
 	t.Run("not requested", func(t *testing.T) {
-		r, err := Analyze("########## perf_event ##########\ncycles:upp\n", 0)
+		r, err := Analyze("########## perf_event ##########\ncycles:upp\n")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -367,7 +367,7 @@ func TestJITStatusReporting(t *testing.T) {
 			" 50.00% |java|libjvm.so|[.] os::javaTimeNanos()",
 			"########## annotate_0 ##########", "sym=os::javaTimeNanos()", "dso=libjvm.so", jitBody,
 		}, "\n")
-		r, err := Analyze(out, 0)
+		r, err := Analyze(out)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -389,7 +389,7 @@ func TestJITStatusReporting(t *testing.T) {
 			"########## annotate_0 ##########",
 			"sym=CryptoBench.crypt(java.lang.String)", "dso=jitted-4148375-749.so", jitBody,
 		}, "\n")
-		r, err := Analyze(out, 0)
+		r, err := Analyze(out)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -409,7 +409,7 @@ func TestJITStatusReporting(t *testing.T) {
 	})
 
 	t.Run("inject failed", func(t *testing.T) {
-		r, err := Analyze("########## jit_inject ##########\nfailed\n", 0)
+		r, err := Analyze("########## jit_inject ##########\nfailed\n")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -435,7 +435,7 @@ func TestJITBrokenBySymfs(t *testing.T) {
 		"########## annotate_0 ##########",
 		"sym=CryptoBench.crypt(java.lang.String)", "dso=jitted-4148375-749.so", "",
 	}, "\n")
-	r, err := Analyze(broken, 0)
+	r, err := Analyze(broken)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -459,7 +459,7 @@ func TestJITBrokenBySymfs(t *testing.T) {
 		"########## annotate_0 ##########",
 		"sym=CryptoBench.crypt(java.lang.String)", "dso=jitted-4148375-749.so", jitBody,
 	}, "\n")
-	r2, err := Analyze(working, 0)
+	r2, err := Analyze(working)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -496,7 +496,7 @@ func TestObjdumpMissing(t *testing.T) {
 		return out
 	}
 
-	r, err := Analyze(body(true), 0)
+	r, err := Analyze(body(true))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -511,7 +511,7 @@ func TestObjdumpMissing(t *testing.T) {
 		t.Errorf("[vdso] reason = %v, want ReasonPseudoDSO: it has no image either way", got["[vdso]"])
 	}
 
-	r, err = Analyze(body(false), 0)
+	r, err = Analyze(body(false))
 	if err != nil {
 		t.Fatal(err)
 	}

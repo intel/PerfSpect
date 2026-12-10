@@ -35,7 +35,7 @@ var strippedCollection = strings.Join([]string{
 }, "\n")
 
 func TestAnalyzeStrippedPerCommAndDSO(t *testing.T) {
-	result, err := Analyze(strippedCollection, 5)
+	result, err := Analyze(strippedCollection)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,9 +62,6 @@ func TestAnalyzeStrippedPerCommAndDSO(t *testing.T) {
 	if app.Pressure.InsnCount != 3 {
 		t.Errorf("InsnCount = %d, want 3", app.Pressure.InsnCount)
 	}
-	if len(app.Pressure.HotInstructions) != 2 {
-		t.Errorf("HotInstructions = %+v, want the two stack accesses", app.Pressure.HotInstructions)
-	}
 
 	if helper := result.Stripped[1]; helper.Comm != "helper" || !near(helper.HotPct, 5) {
 		t.Errorf("second row = %+v, want helper at 5%%", helper)
@@ -77,7 +74,7 @@ func TestAnalyzeStrippedPerCommAndDSO(t *testing.T) {
 }
 
 func TestAPXPopulationIncludesStripped(t *testing.T) {
-	result, err := Analyze(strippedCollection, 0)
+	result, err := Analyze(strippedCollection)
 	if err != nil {
 		t.Fatal(err)
 	}

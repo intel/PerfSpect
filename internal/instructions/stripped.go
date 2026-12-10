@@ -84,12 +84,11 @@ func normalizeAddr(s string) string {
 // analyzeStripped joins perf report's raw-address rows to the stripped disassembly and
 // classifies them per (comm, DSO). It also returns the (DSO, symbol) pairs it matched, so
 // they can be dropped from the unannotatable list.
-func analyzeStripped(reported []Symbol, disasm map[string]map[string]strippedInsn, maxHot int) ([]StrippedBinary, map[[2]string]bool) {
+func analyzeStripped(reported []Symbol, disasm map[string]map[string]strippedInsn) ([]StrippedBinary, map[[2]string]bool) {
 	type key struct{ comm, dso string }
 	type acc struct {
 		tally   stackTally
 		addrs   map[string]struct{}
-		hot     map[HotInstruction]float64
 		usesEGP bool
 	}
 	accs := make(map[key]*acc)
@@ -113,25 +112,20 @@ func analyzeStripped(reported []Symbol, disasm map[string]map[string]strippedIns
 		k := key{s.Comm, s.DSO}
 		a := accs[k]
 		if a == nil {
-			a = &acc{addrs: make(map[string]struct{}), hot: make(map[HotInstruction]float64)}
+			a = &acc{addrs: make(map[string]struct{})}
 			accs[k] = a
 		}
 		a.addrs[addr] = struct{}{}
 		if reEGPR.MatchString(in.text) {
 			a.usesEGP = true
 		}
-		if a.tally.add(in.text, mn, s.HotPct, in.framePointer) && maxHot > 0 {
-			a.hot[HotInstruction{Mnemonic: mn, Text: in.text}] += s.HotPct
-		}
+		a.tally.add(in.text, mn, s.HotPct, in.framePointer)
 	}
 
 	out := make([]StrippedBinary, 0, len(accs))
 	for k, a := range accs {
 		p := a.tally.pressure()
 		p.InsnCount = len(a.addrs)
-		if maxHot > 0 {
-			p.HotInstructions = rankHot(a.hot, a.tally.total, maxHot)
-		}
 		out = append(out, StrippedBinary{
 			Comm:           k.comm,
 			DSO:            k.dso,

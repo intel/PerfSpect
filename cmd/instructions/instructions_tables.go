@@ -35,9 +35,6 @@ const (
 	APXEstimateMenuLabel              = "APX Benefit Estimate"
 )
 
-// hotInstructionsPerSymbol caps the hot stack instructions kept per symbol for display.
-const hotInstructionsPerSymbol = 5
-
 // maxUnannotatedListed caps how many unannotatable binaries are named individually. A JVM
 // workload can produce dozens; beyond this they are summarized as a remainder so the
 // field stays readable without hiding the total weight.
@@ -127,7 +124,7 @@ func analyze(outputs map[string]script.ScriptOutput) instructions.Result {
 	if analyzeCache.valid && analyzeCache.stdout == stdout {
 		return analyzeCache.result
 	}
-	result, err := instructions.Analyze(stdout, hotInstructionsPerSymbol)
+	result, err := instructions.Analyze(stdout)
 	if err != nil {
 		slog.Error("failed to analyze hot code", slog.String("error", err.Error()))
 		result = instructions.Result{}
@@ -184,7 +181,7 @@ func registerPressureTableValues(outputs map[string]script.ScriptOutput) []table
 		gstk, hot, stack, spill, reload []string
 		gp, simd, unknown               []string
 		symbol, dso, gpRegs, simdRegs   []string
-		insnCount, hotInsns             []string
+		insnCount                       []string
 	)
 	for _, s := range result.Analyzed {
 		p := s.Pressure
@@ -201,7 +198,6 @@ func registerPressureTableValues(outputs map[string]script.ScriptOutput) []table
 		gpRegs = append(gpRegs, strconv.Itoa(p.GPRegsUsed))
 		simdRegs = append(simdRegs, strconv.Itoa(p.SIMDRegsUsed))
 		insnCount = append(insnCount, strconv.Itoa(p.InsnCount))
-		hotInsns = append(hotInsns, formatHotInstructions(p.HotInstructions))
 	}
 
 	return []table.Field{
@@ -218,7 +214,6 @@ func registerPressureTableValues(outputs map[string]script.ScriptOutput) []table
 		{Name: "GP Regs", Description: "distinct general-purpose registers referenced in this symbol", Values: gpRegs},
 		{Name: "SIMD Regs", Description: "distinct vector registers referenced in this symbol", Values: simdRegs},
 		{Name: "Instructions", Description: "instructions considered, excluding headers and stack-canary traffic", Values: insnCount},
-		{Name: "Hot Stack Instructions", Description: "heaviest stack-memory instructions in this symbol", Values: hotInsns},
 	}
 }
 
@@ -230,7 +225,7 @@ func registerPressureStrippedTableValues(outputs map[string]script.ScriptOutput)
 	var (
 		gstk, hot, stack, spill, reload []string
 		gp, simd, unknown               []string
-		comm, dso, insnCount, hotInsns  []string
+		comm, dso, insnCount            []string
 	)
 	for _, s := range result.Stripped {
 		p := s.Pressure
@@ -245,7 +240,6 @@ func registerPressureStrippedTableValues(outputs map[string]script.ScriptOutput)
 		comm = append(comm, s.Comm)
 		dso = append(dso, s.DSO)
 		insnCount = append(insnCount, strconv.Itoa(p.InsnCount))
-		hotInsns = append(hotInsns, formatHotInstructions(p.HotInstructions))
 	}
 
 	return []table.Field{
@@ -260,7 +254,6 @@ func registerPressureStrippedTableValues(outputs map[string]script.ScriptOutput)
 		{Name: "Process", Description: "command name (comm) of the sampled process", Values: comm},
 		{Name: "DSO", Description: "stripped binary the samples landed in", Values: dso},
 		{Name: "Instructions", Description: "distinct sampled instructions classified", Values: insnCount},
-		{Name: "Hot Stack Instructions", Description: "heaviest stack-memory instructions in this binary", Values: hotInsns},
 	}
 }
 
@@ -355,25 +348,10 @@ func pct(v float64) string {
 	return fmt.Sprintf("%.2f", v)
 }
 
-// cellListSeparator joins a list (hot instructions, DSOs) onto one line so txt, json and
+// cellListSeparator joins a list (DSOs) onto one line so txt, json and
 // xlsx rows stay aligned; the HTML renderer splits on it. A pipe never appears in AT&T
 // operands.
 const cellListSeparator = " | "
-
-// formatHotInstructions renders one symbol's hot stack instructions as a single-line cell.
-func formatHotInstructions(hot []instructions.HotInstruction) string {
-	if len(hot) == 0 {
-		return ""
-	}
-	parts := make([]string, 0, len(hot))
-	for _, h := range hot {
-		// Collapse internal whitespace: perf pads mnemonics out to a fixed column, which
-		// looks wrong once several instructions share a cell.
-		text := strings.Join(strings.Fields(h.Text), " ")
-		parts = append(parts, fmt.Sprintf("%.1f%% %s", h.Pct, text))
-	}
-	return strings.Join(parts, cellListSeparator)
-}
 
 // apxEstimateTableValues projects what Intel APX might recover from the profiled code.
 func apxEstimateTableValues(outputs map[string]script.ScriptOutput) []table.Field {
