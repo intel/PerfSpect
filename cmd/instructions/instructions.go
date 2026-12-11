@@ -293,7 +293,7 @@ func runCmd(cmd *cobra.Command, args []string) error {
 	}
 
 	report.RegisterHTMLRenderer(RegisterPressureTableName, registerPressureHTMLRenderer)
-	report.RegisterHTMLRenderer(RegisterPressureBySymbolName, registerPressureHTMLRenderer)
+	report.RegisterHTMLRenderer(RegisterPressureBySymbolName, registerPressureBySymbolHTMLRenderer)
 	report.RegisterHTMLRenderer(RegisterPressureStrippedName, registerPressureHTMLRenderer)
 	report.RegisterHTMLRenderer(CollectionInfoTableName, collectionInfoHTMLRenderer)
 

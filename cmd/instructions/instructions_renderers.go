@@ -4,6 +4,7 @@
 package instructions
 
 import (
+	"fmt"
 	htmltemplate "html/template"
 	"strings"
 
@@ -62,6 +63,23 @@ func registerPressureHTMLRenderer(tableValues table.TableValues, targetName stri
 	// Descriptions must be passed explicitly: RenderHTMLTable supplies none, which would
 	// drop every column's hover text that this table takes care to define.
 	return report.RenderHTMLTableWithDescriptions(headers, descriptions, values, "pure-table pure-table-striped", tableValueStyles)
+}
+
+// bySymbolDescription sits outside the collapsed by-symbol table, saying when it is worth
+// expanding.
+const bySymbolDescription = "Symbols that appear in more than one location (several " +
+	"processes, DSOs, or JIT recompilations of the same method) are combined into one row " +
+	"below. If no symbol is shared, this table repeats Register Pressure above."
+
+// registerPressureBySymbolHTMLRenderer collapses the by-symbol table by default, since it
+// only differs from the Register Pressure table when a symbol is shared.
+func registerPressureBySymbolHTMLRenderer(tableValues table.TableValues, targetName string) string {
+	if len(tableValues.Fields) == 0 || len(tableValues.Fields[0].Values) == 0 {
+		return registerPressureHTMLRenderer(tableValues, targetName)
+	}
+	return fmt.Sprintf(`<p>%s</p><details><summary class="pure-button" style="margin-bottom:0.5em">Show / hide table (%d symbols)</summary>%s</details>`,
+		htmltemplate.HTMLEscapeString(bySymbolDescription), len(tableValues.Fields[0].Values),
+		registerPressureHTMLRenderer(tableValues, targetName))
 }
 
 // collectionInfoHTMLRenderer renders the collection summary as name/value rows. It exists

@@ -191,3 +191,28 @@ func TestDroppedNote(t *testing.T) {
 		}
 	}
 }
+
+// TestBySymbolTableCollapsed checks the by-symbol table renders collapsed, with its
+// description outside the collapsed block so readers know whether to expand it.
+func TestBySymbolTableCollapsed(t *testing.T) {
+	tv := table.TableValues{Fields: []table.Field{
+		{Name: "GSTK%", Values: []string{"1.00", "0.50"}},
+		{Name: "Symbol", Values: []string{"a", "b"}},
+	}}
+	html := registerPressureBySymbolHTMLRenderer(tv, "target")
+	details := strings.Index(html, "<details>")
+	if details < 0 || !strings.Contains(html, "Show / hide table (2 symbols)</summary>") {
+		t.Fatalf("table not collapsed: %s", html)
+	}
+	if desc := strings.Index(html, "If no symbol is shared"); desc < 0 || desc > details {
+		t.Errorf("description missing or inside the collapsed block: %s", html)
+	}
+	if tbl := strings.Index(html, "<table"); tbl < details {
+		t.Errorf("table outside the collapsed block: %s", html)
+	}
+
+	empty := registerPressureBySymbolHTMLRenderer(table.TableValues{TableDefinition: table.TableDefinition{NoDataFound: "none here"}}, "target")
+	if strings.Contains(empty, "<details>") || !strings.Contains(empty, "none here") {
+		t.Errorf("empty table = %q, want the plain no-data message", empty)
+	}
+}
