@@ -1,0 +1,18 @@
+ Percent |	Source code & Disassembly of x for cycles:upp (100 samples, percent: local period)
+---------------------------------------------------------------
+         :
+         : 5    0000000000001000 <aliases>:
+    0.00 :   1000:   endbr64
+    0.00 :   1004:   push   %rbp
+    0.00 :   1005:   mov    %rsp,%rbp
+   10.00 :   1008:   mov    %al,-0x1(%rbp)
+   10.00 :   100b:   mov    %ah,-0x2(%rbp)
+   10.00 :   100e:   mov    %ax,-0x4(%rbp)
+   10.00 :   1012:   mov    %eax,-0x8(%rbp)
+   10.00 :   1015:   mov    %bh,-0x9(%rbp)
+   10.00 :   1018:   mov    %dl,-0xa(%rbp)
+   10.00 :   101b:   mov    %dil,-0xb(%rbp)
+   10.00 :   101f:   mov    %bpl,-0xc(%rbp)
+   10.00 :   1023:   mov    %spl,-0xd(%rbp)
+   10.00 :   1027:   mov    -0x10(%rbp),%bl
+    0.00 :   102a:   ret

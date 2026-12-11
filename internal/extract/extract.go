@@ -132,24 +132,32 @@ func GetDmiDecodeEntries(dmiDecodeOutput string, dmiType string) (entries [][]st
 // is the key in a map and the section content is the value
 // sections are delimited by lines of the form ########## <section name> ##########
 func GetSectionsFromOutput(output string) map[string]string {
-	sections := make(map[string]string)
+	// Builders keep this linear; += on a string recopies the section for every line,
+	// which is quadratic and takes minutes on multi-megabyte sections.
+	builders := make(map[string]*strings.Builder)
 	re := regexp.MustCompile(`^########## (.+?) ##########$`)
-	var sectionName string
+	var current *strings.Builder
 	for line := range strings.SplitSeq(output, "\n") {
 		// check if the line is a section header
 		match := re.FindStringSubmatch(line)
 		if match != nil {
-			// if the section name isn't in the map yet, add it
-			if _, ok := sections[match[1]]; !ok {
-				sections[match[1]] = ""
+			// a repeated header appends to the existing section
+			b, ok := builders[match[1]]
+			if !ok {
+				b = &strings.Builder{}
+				builders[match[1]] = b
 			}
-			// save the section name
-			sectionName = match[1]
+			current = b
 			continue
 		}
-		if sectionName != "" {
-			sections[sectionName] += line + "\n"
+		if current != nil {
+			current.WriteString(line)
+			current.WriteByte('\n')
 		}
+	}
+	sections := make(map[string]string, len(builders))
+	for name, b := range builders {
+		sections[name] = b.String()
 	}
 	return sections
 }
