@@ -20,6 +20,8 @@ const (
 	sectionJITInject      = "jit_inject"
 	sectionSymfs          = "symfs"
 	sectionObjdumpMissing = "objdump_missing"
+	sectionDroppedSamples = "dropped_samples"
+	sectionSamplePeriod   = "sample_period"
 )
 
 // AnalyzedSymbol pairs a hot symbol with its register-pressure profile and APX signals.
@@ -56,6 +58,12 @@ type Result struct {
 	// ObjdumpMissing reports that the target had no objdump, which perf annotate needs to
 	// disassemble anything, so every symbol came back empty regardless of its binary.
 	ObjdumpMissing bool
+	// DroppedSamples counts corrupt samples excluded before percentages were computed,
+	// and DroppedPct is the share of recorded event weight they carried.
+	DroppedSamples int
+	DroppedPct     float64
+	// SamplePeriod is the fixed number of events between samples, 0 if not recorded.
+	SamplePeriod int64
 }
 
 // UnannotatedDSOs lists the distinct DSOs that could not be annotated, with the share of
@@ -71,7 +79,7 @@ func (r Result) UnannotatedDSOs() []DSOWeight {
 		reason := classifyDSO(dso)
 		// Without objdump nothing on disk could be disassembled, so "rebuild with -g"
 		// would send the user after a problem they do not have.
-		if r.ObjdumpMissing && reason == ReasonStripped {
+		if r.ObjdumpMissing && (reason == ReasonStripped || reason == ReasonDeleted) {
 			reason = ReasonNoObjdump
 		}
 		out = append(out, DSOWeight{DSO: dso, HotPct: pct, Reason: reason})
@@ -110,6 +118,9 @@ const (
 	ReasonPseudoDSO UnannotatableReason = "pseudo-dso"
 	// ReasonUnknown is a mapping perf could not attribute at all.
 	ReasonUnknown UnannotatableReason = "unknown"
+	// ReasonDeleted is a library unlinked after loading whose process had exited before
+	// it could be copied out of memory for disassembly.
+	ReasonDeleted UnannotatableReason = "deleted"
 	// ReasonNoObjdump is an on-disk binary that could not be disassembled because the
 	// target has no objdump.
 	ReasonNoObjdump UnannotatableReason = "no-objdump"
@@ -126,6 +137,8 @@ func (r UnannotatableReason) Advice() string {
 		return "pass --kernel, and provide a vmlinux with debug info"
 	case ReasonPseudoDSO:
 		return "kernel-provided mapping with no on-disk image; normally safe to ignore"
+	case ReasonDeleted:
+		return "deleted from disk after loading and its process exited before it could be copied; keep the process running through collection"
 	case ReasonNoObjdump:
 		return "objdump not found on the target; install binutils"
 	default:
@@ -144,6 +157,8 @@ func classifyDSO(dso string) UnannotatableReason {
 		return ReasonKernel
 	case strings.HasPrefix(dso, "["):
 		return ReasonPseudoDSO
+	case strings.HasSuffix(dso, " (deleted)"):
+		return ReasonDeleted
 	default:
 		return ReasonStripped
 	}
@@ -190,6 +205,11 @@ func Analyze(scriptStdout string) (Result, error) {
 		result.JITInjected = &injected
 	}
 	_, result.ObjdumpMissing = sections[sectionObjdumpMissing]
+	result.SamplePeriod, _ = strconv.ParseInt(strings.TrimSpace(sections[sectionSamplePeriod]), 10, 64)
+	if f := strings.Fields(sections[sectionDroppedSamples]); len(f) == 2 {
+		result.DroppedSamples, _ = strconv.Atoi(f[0])
+		result.DroppedPct, _ = strconv.ParseFloat(f[1], 64)
+	}
 
 	reported, err := ParseReport(strings.NewReader(sections[sectionPerfReport]))
 	if err != nil {

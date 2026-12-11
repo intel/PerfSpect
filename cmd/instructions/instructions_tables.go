@@ -161,15 +161,25 @@ func samplingTableInsights(outputs map[string]script.ScriptOutput, _ table.Table
 // collectionInfoInsights flags a target without objdump, which empties every analysis
 // table while the collection itself appears to have succeeded.
 func collectionInfoInsights(outputs map[string]script.ScriptOutput, _ table.TableValues) []table.Insight {
-	if !analyze(outputs).ObjdumpMissing {
-		return nil
+	result := analyze(outputs)
+	var insights []table.Insight
+	if result.ObjdumpMissing {
+		insights = append(insights, table.Insight{
+			Recommendation: "Install binutils (objdump) on the target and re-run.",
+			Justification: "perf annotate disassembles with objdump, which was not found on the " +
+				"target, so no hot symbol could be annotated and the register pressure and APX " +
+				"results are empty.",
+		})
 	}
-	return []table.Insight{{
-		Recommendation: "Install binutils (objdump) on the target and re-run.",
-		Justification: "perf annotate disassembles with objdump, which was not found on the " +
-			"target, so no hot symbol could be annotated and the register pressure and APX " +
-			"results are empty.",
-	}}
+	if result.DroppedSamples > 0 {
+		insights = append(insights, table.Insight{
+			Recommendation: "Check the kernel's PEBS support for this platform. Also try running with kernel sampling enabled.",
+			Justification: fmt.Sprintf("%s were dropped: "+
+				"they had no instruction address, or were kernel-mode "+
+				"under a user-only event, which points to corrupt PEBS records.", droppedNote(result)),
+		})
+	}
+	return insights
 }
 
 // registerPressureTableValues renders one row per annotated symbol, ordered by GSTK%
@@ -341,7 +351,16 @@ func collectionInfoTableValues(outputs map[string]script.ScriptOutput) []table.F
 		{Name: "Stripped Binaries Analyzed", Description: "process and stripped binary pairs classified from their sampled instructions", Values: []string{strconv.Itoa(len(result.Stripped))}},
 		{Name: "Symbols Not Annotatable", Values: []string{strconv.Itoa(len(result.Unannotated))}},
 		{Name: "Unannotatable Binaries", Values: []string{strippedNote}},
+		{Name: "Corrupt Samples Dropped", Description: "samples with no instruction address, or kernel-mode under a user-only event, excluded before HOT% was computed", Values: []string{droppedNote(result)}},
 	}
+}
+
+// droppedNote summarizes the corrupt samples excluded from the profile.
+func droppedNote(r instructions.Result) string {
+	if r.DroppedSamples == 0 {
+		return "none"
+	}
+	return fmt.Sprintf("%d sample(s), carrying %.2f%% of recorded event weight", r.DroppedSamples, r.DroppedPct)
 }
 
 func pct(v float64) string {

@@ -522,3 +522,38 @@ func TestObjdumpMissing(t *testing.T) {
 		t.Errorf("reason = %v, want ReasonStripped when objdump is present", got)
 	}
 }
+
+// TestClassifyDSODeleted checks that an unlinked library is not told to rebuild with -g:
+// its symbols may be fine, the file is simply gone.
+func TestClassifyDSODeleted(t *testing.T) {
+	for dso, want := range map[string]UnannotatableReason{
+		"libnative-jni-7103.so (deleted)": ReasonDeleted,
+		"libnative-jni-7103.so":           ReasonStripped,
+		"[vdso]":                          ReasonPseudoDSO,
+	} {
+		if got := classifyDSO(dso); got != want {
+			t.Errorf("classifyDSO(%q) = %v, want %v", dso, got, want)
+		}
+	}
+	r := Result{ObjdumpMissing: true, Unannotated: []Symbol{{Name: "0x10", DSO: "x.so (deleted)", HotPct: 1}}}
+	if got := r.UnannotatedDSOs()[0].Reason; got != ReasonNoObjdump {
+		t.Errorf("reason without objdump = %v, want ReasonNoObjdump", got)
+	}
+}
+
+// TestAnalyzeDroppedSamples checks the dropped_samples section is read into the result.
+func TestAnalyzeDroppedSamples(t *testing.T) {
+	r, err := Analyze("########## dropped_samples ##########\n3\t99.9800\n########## perf_report ##########\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.DroppedSamples != 3 || r.DroppedPct != 99.98 {
+		t.Errorf("dropped = %d, %.4f; want 3, 99.98", r.DroppedSamples, r.DroppedPct)
+	}
+	if r, _ := Analyze("########## sample_period ##########\n6400000\n"); r.SamplePeriod != 6400000 {
+		t.Errorf("SamplePeriod = %d, want 6400000", r.SamplePeriod)
+	}
+	if r, _ := Analyze("########## perf_report ##########\n"); r.DroppedSamples != 0 {
+		t.Errorf("dropped = %d without the section, want 0", r.DroppedSamples)
+	}
+}

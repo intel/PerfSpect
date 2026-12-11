@@ -26,7 +26,7 @@ Flags:
     --register-pressure    register spill/reload pressure, and the Intel APX benefit it implies. Reserved: this already runs unconditionally (default: false)
   Options:
     --duration             number of seconds to run the collection (default: 10)
-    --frequency            number of samples taken per second (default: 500)
+    --frequency            approximate samples per second on a busy CPU, applied as a fixed period of peak clock / frequency cycles (default: 500)
     --pids                 comma separated list of PIDs. If not specified, the whole system is sampled (default: [])
     --top                  number of hottest symbols to disassemble and analyze (default: 50)
     --jobs                 number of parallel disassembly workers (default: 4)

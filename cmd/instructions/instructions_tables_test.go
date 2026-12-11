@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"perfspect/internal/instructions"
 	"perfspect/internal/script"
 	"perfspect/internal/table"
 )
@@ -149,5 +150,44 @@ func TestObjdumpMissingReported(t *testing.T) {
 		Stdout: strings.Replace(stdout, "########## objdump_missing ##########\nobjdump not found\n", "", 1)}}
 	if insights := collectionInfoInsights(clean, table.TableValues{}); len(insights) != 0 {
 		t.Errorf("got %d insights, want none when objdump is present", len(insights))
+	}
+}
+
+// TestDroppedSamplesReported checks corrupt samples surface in the collection table and as
+// an insight, so a skewed profile is not presented as clean.
+func TestDroppedSamplesReported(t *testing.T) {
+	outputs := map[string]script.ScriptOutput{script.HotCodeAnnotateScriptName: {Stdout: strings.Join([]string{
+		"########## perf_event ##########", "cycles:upp",
+		"########## dropped_samples ##########", "1\t99.9800",
+		"########## perf_report ##########",
+		" 100.000000%|java|app.so|[.] hot", "",
+	}, "\n")}}
+	var note string
+	for _, f := range collectionInfoTableValues(outputs) {
+		if f.Name == "Corrupt Samples Dropped" {
+			note = f.Values[0]
+		}
+	}
+	if want := "1 sample(s), carrying 99.98% of recorded event weight"; note != want {
+		t.Errorf("Corrupt Samples Dropped = %q, want %q", note, want)
+	}
+	insights := collectionInfoInsights(outputs, table.TableValues{})
+	if len(insights) != 1 || !strings.HasPrefix(insights[0].Justification, "1 sample(s), carrying 99.98% of recorded event weight were dropped: ") {
+		t.Errorf("insights = %+v, want one naming the dropped weight", insights)
+	}
+}
+
+// TestDroppedNote checks the note names its unit, and reads "none" when nothing was dropped.
+func TestDroppedNote(t *testing.T) {
+	for _, tc := range []struct {
+		r    instructions.Result
+		want string
+	}{
+		{instructions.Result{}, "none"},
+		{instructions.Result{DroppedSamples: 3, DroppedPct: 50}, "3 sample(s), carrying 50.00% of recorded event weight"},
+	} {
+		if got := droppedNote(tc.r); got != tc.want {
+			t.Errorf("droppedNote(%+v) = %q, want %q", tc.r, got, tc.want)
+		}
 	}
 }

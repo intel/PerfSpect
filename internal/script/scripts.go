@@ -2220,12 +2220,11 @@ PERF_DATA="$WORKDIR/perf.data"
 # Pick the most precise cycles event the hardware will accept. Precise IP matters here:
 # attributing samples to the wrong instruction would misattribute spill traffic.
 # Userspace-only unless kernel symbols were requested.
+BASE="cycles"
 if [ "$include_kernel" = "true" ]; then
-    SUFFIXES="pp p ''"
-    BASE="cycles"
+    SUFFIXES=":pp :p ''"
 else
-    SUFFIXES="upp up u"
-    BASE="cycles:"
+    SUFFIXES=":upp :up :u"
 fi
 # perf inject --jit correlates jitdump timestamps against sample timestamps, which
 # requires the monotonic clock. Without -k 1 the injection silently resolves nothing.
@@ -2243,11 +2242,25 @@ if [ -n "$symfs" ]; then
     echo "$symfs"
 fi
 
+# Frequency mode retunes the period on every sample, which some kernels get badly wrong
+# for precise events. A fixed period sized from the CPU's peak clock avoids that.
+khz=$(cat /sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq 2>/dev/null || true)
+if ! [[ "$khz" =~ ^[0-9]+$ ]]; then
+    khz=$(awk -F: '/^cpu MHz/ { printf "%d", $2 * 1000; exit }' /proc/cpuinfo 2>/dev/null || true)
+fi
+if ! [[ "$khz" =~ ^[0-9]+$ ]] || [ "$khz" -eq 0 ]; then
+    khz=2000000
+fi
+SAMPLE_PERIOD=$(( khz * 1000 / frequency ))
+[ "$SAMPLE_PERIOD" -gt 0 ] || SAMPLE_PERIOD=1
+echo "########## sample_period ##########"
+echo "$SAMPLE_PERIOD"
+
 PERF_EVENT=""
 for sfx in $SUFFIXES; do
     sfx="${sfx//\'/}"
     candidate="${BASE}${sfx}"
-    if "$PERF_CMD" record -e "$candidate" -F "$frequency" -o "$WORKDIR/probe.data" -- sleep 0.1 >/dev/null 2>&1; then
+    if "$PERF_CMD" record -e "$candidate" -c "$SAMPLE_PERIOD" -o "$WORKDIR/probe.data" -- sleep 0.1 >/dev/null 2>&1; then
         PERF_EVENT="$candidate"
         break
     fi
@@ -2267,9 +2280,9 @@ rm -f "$WORKDIR/probe.data"
 
 # Pass 1 - record
 if [ -n "$pids" ]; then
-    "$PERF_CMD" record -e "$PERF_EVENT" -F "$frequency" $JIT_CLOCK -p "$pids" -o "$PERF_DATA" -- sleep "$duration" >/dev/null 2>&1 || true
+    "$PERF_CMD" record -e "$PERF_EVENT" -c "$SAMPLE_PERIOD" $JIT_CLOCK -p "$pids" -o "$PERF_DATA" -- sleep "$duration" >/dev/null 2>&1 || true
 else
-    "$PERF_CMD" record -e "$PERF_EVENT" -F "$frequency" $JIT_CLOCK -a -o "$PERF_DATA" -- sleep "$duration" >/dev/null 2>&1 || true
+    "$PERF_CMD" record -e "$PERF_EVENT" -c "$SAMPLE_PERIOD" $JIT_CLOCK -a -o "$PERF_DATA" -- sleep "$duration" >/dev/null 2>&1 || true
 fi
 if [ ! -s "$PERF_DATA" ]; then
     echo "Error: perf record produced no data" >&2
@@ -2294,7 +2307,57 @@ fi
 REPORT_OUT="$WORKDIR/report.txt"
 # -t '|' delimits fields explicitly: comm, dso and symbol can all contain spaces (JVM
 # thread names, "[JIT] tid <n>", C++ signatures), so whitespace splitting mis-assigns them.
-"$PERF_CMD" report -i "$PERF_DATA" --stdio --no-children --sort comm,dso,sym -t '|' $SYMFS_ARG > "$REPORT_OUT" 2>/dev/null
+PERIOD_OUT="$WORKDIR/report_period.txt"
+DROPPED_OUT="$WORKDIR/dropped.txt"
+: > "$DROPPED_OUT"
+"$PERF_CMD" report -i "$PERF_DATA" --stdio --no-children --sort comm,dso,sym -F period,sample,comm,dso,sym -t '|' $SYMFS_ARG > "$PERIOD_OUT" 2>/dev/null
+# A corrupt PEBS record (instruction address 0, or kernel-mode under a user-only event) can
+# carry a period large enough to swamp every real sample, so such rows are dropped and the
+# rest are re-percented from their raw periods.
+user_only=0
+case "${PERF_EVENT#*:}" in
+    "$PERF_EVENT" | *k*) ;;
+    *u*) user_only=1 ;;
+esac
+LC_ALL=C awk -F'|' -v user_only="$user_only" -v dropped="$DROPPED_OUT" '
+    function trim(s) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", s); return s }
+    function bogus(sym,  addr) {
+        if (user_only && sym ~ /^[[:space:]]*\[k\]/) return 1
+        addr = sym
+        sub(/^[[:space:]]*\[[a-zA-Z.?]\][[:space:]]*/, "", addr)
+        return trim(addr) ~ /^(0x)?0+$/
+    }
+    FNR == 1 { pass++ }
+    /^#/ {
+        if (!cp) for (i = 1; i <= NF; i++) {
+            h = trim($i); sub(/^#[[:space:]]*/, "", h)
+            col[h] = i
+            if (h == "Period") cp = i
+        }
+        if (pass == 2 && $0 !~ /Period/) print
+        next
+    }
+    !cp || !("Symbol" in col) || NF < 5 || trim($cp) !~ /^[0-9]+$/ { next }
+    pass == 1 {
+        p = trim($cp) + 0
+        if (bogus($col["Symbol"])) { drop_p += p; drop_n += ("Samples" in col) ? trim($col["Samples"]) : 1 } else keep_p += p
+        next
+    }
+    pass == 2 && keep_p > 0 && !bogus($col["Symbol"]) {
+        if (!hdr++) print "# Overhead|Command|Shared Object|Symbol"
+        printf " %.6f%%|%s|%s|%s\n", 100 * trim($cp) / keep_p, $col["Command"], $col["Shared Object"], $col["Symbol"]
+    }
+    END { if (drop_n > 0) printf "%d\t%.4f\n", drop_n, 100 * drop_p / (drop_p + keep_p) > dropped }
+' "$PERIOD_OUT" "$PERIOD_OUT" > "$REPORT_OUT"
+# Without a usable period column, fall back to perf's own percentages.
+if ! grep -q '%|' "$REPORT_OUT"; then
+    "$PERF_CMD" report -i "$PERF_DATA" --stdio --no-children --sort comm,dso,sym -t '|' $SYMFS_ARG > "$REPORT_OUT" 2>/dev/null
+    : > "$DROPPED_OUT"
+fi
+if [ -s "$DROPPED_OUT" ]; then
+    echo "########## dropped_samples ##########"
+    cat "$DROPPED_OUT"
+fi
 echo "########## perf_report ##########"
 cat "$REPORT_OUT"
 
@@ -2388,7 +2451,7 @@ LC_ALL=C awk -F'|' '
         sym = $4
         sub(/^[[:space:]]*\[[a-zA-Z.?]\][[:space:]]*/, "", sym)
         gsub(/^[[:space:]]+|[[:space:]]+$/, "", sym)
-        if (dso == "" || dso ~ /^\[/ || dso ~ /\(deleted\)$/) next
+        if (dso == "" || dso ~ /^\[/) next
         if (sym !~ /^0x[0-9a-fA-F]+$/) next
         addr = tolower(substr(sym, 3))
         sub(/^0+/, "", addr)
@@ -2417,12 +2480,32 @@ if [ -s "$STRIPPED_ADDRS" ] && command -v objdump >/dev/null 2>&1; then
             END { for (b in path) if (n[b] == 1) print b "\t" path[b] }
         ' > "$STRIPPED_DSOS"
 
+    # A library unlinked after loading, as JNI loaders do, is still mapped by its process;
+    # map_files hands back the original file while that process lives.
+    : "${PROC_ROOT:=/proc}"
+    copy_deleted() {
+        local path="$1" out="$2" maps range
+        for maps in "$PROC_ROOT"/[0-9]*/maps; do
+            range=$(LC_ALL=C awk -v p="$path" '{ n = index($0, "/"); if (n && substr($0, n) == p) { print $1; exit } }' "$maps" 2>/dev/null)
+            if [ -n "$range" ] && cp "${maps%/maps}/map_files/$range" "$out" 2>/dev/null; then
+                return 0
+            fi
+        done
+        return 1
+    }
+
     # The frame-pointer walk is ported from the reference: a mov %rsp,%rbp opens a region,
     # and leave, ret or pop %rbp closes it. Only sampled addresses are emitted.
     disasm_one() {
         local idx="$1" dso="$2" path="$3"
         local file="${symfs}${path}"
         local segs="$WORKDIR/segs_$idx.txt"
+        case "$path" in
+            *" (deleted)")
+                file="$WORKDIR/deleted_$idx.so"
+                copy_deleted "$path" "$file" || return 0
+                ;;
+        esac
         [ -f "$file" ] || return 0
         # perf's raw addresses are file offsets; objdump's are link-time vaddrs. They differ
         # in a non-PIE executable, so objdump addresses are translated via LOAD segments.

@@ -165,7 +165,7 @@ func getFlagGroups() []app.FlagGroup {
 			},
 			{
 				Name: flagFrequencyName,
-				Help: "number of samples taken per second",
+				Help: "approximate samples per second on a busy CPU, applied as a fixed period of peak clock / frequency cycles",
 			},
 			{
 				Name: flagPidsName,

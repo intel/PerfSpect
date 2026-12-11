@@ -233,3 +233,203 @@ func TestHotCodeObjdumpProbe(t *testing.T) {
 		})
 	}
 }
+
+// TestHotCodeStrippedDeleted checks that a library unlinked after loading is disassembled
+// from its process's map_files copy, and skipped quietly once no process maps it.
+func TestHotCodeStrippedDeleted(t *testing.T) {
+	for _, tool := range []string{"bash", "awk", "sort", "timeout", "cp"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s not available: %v", tool, err)
+		}
+	}
+	rendered := GetParameterizedScriptByName(HotCodeAnnotateScriptName, map[string]string{
+		"Duration": "1", "Frequency": "1", "PIDs": "", "TopSymbols": "1", "Jobs": "1",
+		"IncludeKernel": "false", "JIT": "false", "Symfs": "",
+	}).ScriptTemplate
+	a := strings.Index(rendered, "# Pass 3 - stripped")
+	b := strings.LastIndex(rendered, `rm -rf "$WORKDIR"`)
+	if a < 0 || b < a {
+		t.Fatalf("stripped pass not found in rendered script (start %d, end %d)", a, b)
+	}
+
+	dir := t.TempDir()
+	write := func(rel, body string, mode os.FileMode) {
+		t.Helper()
+		path := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	live, gone := "/tmp/libjni-live.so (deleted)", "/tmp/libjni-gone.so (deleted)"
+	write("report.txt", "     50.00%|java|libjni-live.so (deleted)|[.] 0x0000000000001004\n"+
+		"     20.00%|java|libjni-gone.so (deleted)|[.] 0x0000000000001004\n", 0o600)
+	write("proc/42/maps", "7f0000001000-7f0000002000 r-xp 00001000 08:01 99    "+live+"\n", 0o600)
+	write("proc/42/map_files/7f0000001000-7f0000002000", "ELF", 0o600)
+	write("bin/perf", "#!/bin/sh\ncat <<'X'\n    50.00%|"+live+"\n    20.00%|"+gone+"\nX\n", 0o700) // #nosec G306
+	write("bin/readelf", "#!/bin/sh\n", 0o700)                                                      // #nosec G306
+	// objdump only answers for the copy taken from map_files, never the vanished path.
+	write("bin/objdump", "#!/bin/sh\n[ \"$(cat \"$3\")\" = ELF ] || exit 1\ncat <<'X'\n"+
+		"    1004:\tmov    %rbx,%rax\nX\n", 0o700) // #nosec G306
+
+	script := "export PATH=\"$1/bin:$PATH\"\nWORKDIR=\"$1\"\nREPORT_OUT=\"$1/report.txt\"\nPROC_ROOT=\"$1/proc\"\n" +
+		"PERF_CMD=perf\nPERF_DATA=x\nSYMFS_ARG=\"\"\nsymfs=\"\"\njobs=2\n" + rendered[a:b]
+	out, err := exec.Command("bash", "-c", script, "stripped", dir).CombinedOutput() // #nosec G204
+	if err != nil {
+		t.Fatalf("stripped pass failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "dso=libjni-live.so (deleted)\n1004\t0\tmov    %rbx,%rax\n") {
+		t.Errorf("live deleted library not disassembled; output =\n%s", out)
+	}
+	if strings.Contains(string(out), "libjni-gone.so") {
+		t.Errorf("unmapped deleted library emitted a section; output =\n%s", out)
+	}
+}
+
+// TestHotCodeDropsCorruptSamples runs the pass-1 report step on a period report holding a
+// corrupt sample seen on hardware (kernel-mode at address 0 under a user-only event) and
+// checks it is dropped, the rest are re-percented, and the drop is reported.
+func TestHotCodeDropsCorruptSamples(t *testing.T) {
+	for _, tool := range []string{"bash", "awk", "grep"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s not available: %v", tool, err)
+		}
+	}
+	rendered := GetParameterizedScriptByName(HotCodeAnnotateScriptName, map[string]string{
+		"Duration": "1", "Frequency": "1", "PIDs": "", "TopSymbols": "1", "Jobs": "1",
+		"IncludeKernel": "false", "JIT": "false", "Symfs": "",
+	}).ScriptTemplate
+	a := strings.Index(rendered, "# Pass 1 - hot symbols")
+	b := strings.Index(rendered, "# Select the top N symbols")
+	if a < 0 || b < a {
+		t.Fatalf("report step not found in rendered script (start %d, end %d)", a, b)
+	}
+	periodReport := strings.Join([]string{
+		"# Samples: 6  of event 'cycles:upp'",
+		"#",
+		"# Period|Samples|Command|Shared Object|Symbol",
+		"#",
+		"  70000000000000|1|GC Thread#1|[unknown]|[k] 0000000000000000",
+		"  300|2|java|app.so|[.] hot",
+		"  100|1|java|[kernel.kallsyms]|[k] do_syscall_64",
+		"  100|1|java|libz.so (deleted)|[.] 0x0000000000001004",
+		"  50|1|java|[unknown]|[.] 0x0000000000000000",
+		"",
+	}, "\n")
+	const head = "# Samples: 6  of event 'cycles:upp'\n#\n#\n# Overhead|Command|Shared Object|Symbol\n"
+
+	for _, tc := range []struct{ name, event, want string }{
+		{"user-only event drops kernel rows", "cycles:upp", "########## dropped_samples ##########\n3\t100.0000\n" +
+			"########## perf_report ##########\n" + head +
+			" 75.000000%|java|app.so|[.] hot\n" +
+			" 25.000000%|java|libz.so (deleted)|[.] 0x0000000000001004\n"},
+		// Kernel samples are real when the event counts kernel mode; address 0 never is.
+		{"kernel event keeps kernel rows", "cycles:pp", "########## dropped_samples ##########\n2\t100.0000\n" +
+			"########## perf_report ##########\n" + head +
+			" 60.000000%|java|app.so|[.] hot\n" +
+			" 20.000000%|java|[kernel.kallsyms]|[k] do_syscall_64\n" +
+			" 20.000000%|java|libz.so (deleted)|[.] 0x0000000000001004\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			bin := filepath.Join(dir, "bin")
+			if err := os.Mkdir(bin, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			perf := "#!/bin/sh\ncat <<'X'\n" + periodReport + "X\n"
+			if err := os.WriteFile(filepath.Join(bin, "perf"), []byte(perf), 0o700); err != nil { // #nosec G306
+				t.Fatal(err)
+			}
+			script := "export PATH=\"$1/bin:$PATH\"\nWORKDIR=\"$1\"\nPERF_CMD=perf\nPERF_DATA=x\n" +
+				"SYMFS_ARG=\"\"\nPERF_EVENT=" + tc.event + "\n" + rendered[a:b]
+			out, err := exec.Command("bash", "-c", script, "report", dir).CombinedOutput() // #nosec G204
+			if err != nil {
+				t.Fatalf("report step failed: %v\n%s", err, out)
+			}
+			if string(out) != tc.want {
+				t.Errorf("output =\n%s\nwant\n%s", out, tc.want)
+			}
+		})
+	}
+}
+
+// TestHotCodeReportFallback checks that a perf without a usable period column still yields
+// perf's own report, with no dropped_samples section.
+func TestHotCodeReportFallback(t *testing.T) {
+	for _, tool := range []string{"bash", "awk", "grep"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s not available: %v", tool, err)
+		}
+	}
+	rendered := GetParameterizedScriptByName(HotCodeAnnotateScriptName, map[string]string{
+		"Duration": "1", "Frequency": "1", "PIDs": "", "TopSymbols": "1", "Jobs": "1",
+		"IncludeKernel": "false", "JIT": "false", "Symfs": "",
+	}).ScriptTemplate
+	a := strings.Index(rendered, "# Pass 1 - hot symbols")
+	b := strings.Index(rendered, "# Select the top N symbols")
+	if a < 0 || b < a {
+		t.Fatalf("report step not found in rendered script (start %d, end %d)", a, b)
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	if err := os.Mkdir(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Rejects -F, as a perf without the period field would, and serves the plain report.
+	perf := "#!/bin/sh\ncase \"$*\" in *-F*) exit 1 ;; esac\necho ' 90.00%|java|app.so|[.] hot'\n"
+	if err := os.WriteFile(filepath.Join(bin, "perf"), []byte(perf), 0o700); err != nil { // #nosec G306
+		t.Fatal(err)
+	}
+	script := "export PATH=\"$1/bin:$PATH\"\nWORKDIR=\"$1\"\nPERF_CMD=perf\nPERF_DATA=x\n" +
+		"SYMFS_ARG=\"\"\nPERF_EVENT=cycles:upp\n" + rendered[a:b]
+	out, err := exec.Command("bash", "-c", script, "report", dir).CombinedOutput() // #nosec G204
+	if err != nil {
+		t.Fatalf("report step failed: %v\n%s", err, out)
+	}
+	if want := "########## perf_report ##########\n 90.00%|java|app.so|[.] hot\n"; string(out) != want {
+		t.Errorf("output =\n%q\nwant\n%q", out, want)
+	}
+}
+
+// TestHotCodeEventProbe checks the precise event probe builds well-formed events in both
+// modes. A missing colon once made every --kernel run fall back to imprecise "cycles".
+func TestHotCodeEventProbe(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skipf("bash not available: %v", err)
+	}
+	for _, tc := range []struct{ kernel, want string }{
+		{"true", "cycles:pp"},
+		{"false", "cycles:upp"},
+	} {
+		t.Run("kernel="+tc.kernel, func(t *testing.T) {
+			rendered := GetParameterizedScriptByName(HotCodeAnnotateScriptName, map[string]string{
+				"Duration": "1", "Frequency": "1", "PIDs": "", "TopSymbols": "1", "Jobs": "1",
+				"IncludeKernel": tc.kernel, "JIT": "false", "Symfs": "",
+			}).ScriptTemplate
+			a := strings.Index(rendered, "# Pick the most precise cycles event")
+			b := strings.Index(rendered, `echo "########## precise_ip`)
+			if a < 0 || b < a {
+				t.Fatalf("event probe not found in rendered script (start %d, end %d)", a, b)
+			}
+			dir := t.TempDir()
+			// Accepts only events perf itself would parse, sampled at a fixed period.
+			perf := "#!/bin/sh\n[ \"$1\" = record ] || exit 0\n" +
+				"case \"$4 $5\" in \"-c \"*[!0-9]*|\"-c \") exit 1 ;; -c\\ *) ;; *) exit 1 ;; esac\n" +
+				"case \"$3\" in cycles|cycles:*) exit 0 ;; esac\nexit 1\n"
+			if err := os.WriteFile(filepath.Join(dir, "perf"), []byte(perf), 0o700); err != nil { // #nosec G306
+				t.Fatal(err)
+			}
+			script := "WORKDIR=\"$1\"\nPERF_CMD=\"$1/perf\"\nfrequency=1\njit=false\nsymfs=\"\"\n" +
+				"include_kernel=" + tc.kernel + "\n" + rendered[a:b]
+			out, err := exec.Command("bash", "-c", script, "probe", dir).CombinedOutput() // #nosec G204
+			if err != nil {
+				t.Fatalf("probe failed: %v\n%s", err, out)
+			}
+			if want := "########## perf_event ##########\n" + tc.want + "\n"; !strings.HasSuffix(string(out), want) {
+				t.Errorf("output = %q, want suffix %q", out, want)
+			}
+		})
+	}
+}
