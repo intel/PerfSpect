@@ -132,6 +132,8 @@ const (
 	FlameGraphScriptName = "flamegraph"
 	// lock scripts
 	ProfileKernelLockScriptName = "profile kernel lock"
+	// instruction analysis scripts
+	HotCodeAnnotateScriptName = "hot code annotate"
 )
 
 // GetScriptByName returns the script definition with the given name. It will panic if the script is not found.
@@ -2162,5 +2164,429 @@ fi
 `,
 		Superuser: true,
 		Depends:   []string{"perf", "perf-archive"},
+	},
+	// instruction analysis scripts
+	HotCodeAnnotateScriptName: {
+		Name: HotCodeAnnotateScriptName,
+		ScriptTemplate: `# Hot-code collection for instruction analysis.
+# Pass 1: perf record + perf report  -> the hot symbols
+# Pass 2: perf annotate per symbol   -> sample-weighted disassembly
+# Pass 3: objdump per stripped DSO   -> sampled instructions only
+# Only text is emitted; all classification happens host-side.
+duration={{.Duration}}
+frequency={{.Frequency}}
+pids={{.PIDs}}
+top={{.TopSymbols}}
+jobs={{.Jobs}}
+include_kernel={{.IncludeKernel}}
+jit={{.JIT}}
+symfs={{.Symfs}}
+
+# Prefer system installed perf over bundled perf to avoid kernel incompatibilities.
+# See the flamegraph script for the full rationale.
+PERF_CMD="perf"
+if type -P -a perf >/dev/null 2>&1; then
+    for p in $(type -P -a perf); do
+        if [[ "$p" != "$PWD/"* ]] && [[ "$p" != "./"* ]] && [[ "$p" != "perf" ]]; then
+            if "$p" --version >/dev/null 2>&1; then
+                PERF_CMD="$p"
+                break
+            fi
+        fi
+    done
+fi
+
+# perf annotate disassembles with objdump, and without it prints nothing on stdout, so
+# every symbol would look unannotatable. Stock Ubuntu cloud images do not ship binutils.
+if ! command -v objdump >/dev/null 2>&1; then
+    echo "########## objdump_missing ##########"
+    echo "objdump not found"
+fi
+
+PERF_EVENT_PARANOID=$( cat /proc/sys/kernel/perf_event_paranoid )
+echo -1 >/proc/sys/kernel/perf_event_paranoid
+KPTR_RESTRICT=$( cat /proc/sys/kernel/kptr_restrict )
+echo 0 >/proc/sys/kernel/kptr_restrict
+
+restore_settings() {
+    echo "$PERF_EVENT_PARANOID" > /proc/sys/kernel/perf_event_paranoid
+    echo "$KPTR_RESTRICT" > /proc/sys/kernel/kptr_restrict
+}
+trap restore_settings EXIT
+
+WORKDIR=$(mktemp -d)
+PERF_DATA="$WORKDIR/perf.data"
+
+# Pick the most precise cycles event the hardware will accept. Precise IP matters here:
+# attributing samples to the wrong instruction would misattribute spill traffic.
+# Userspace-only unless kernel symbols were requested.
+BASE="cycles"
+if [ "$include_kernel" = "true" ]; then
+    SUFFIXES=":pp :p ''"
+else
+    SUFFIXES=":upp :up :u"
+fi
+# perf inject --jit correlates jitdump timestamps against sample timestamps, which
+# requires the monotonic clock. Without -k 1 the injection silently resolves nothing.
+JIT_CLOCK=""
+if [ "$jit" = "true" ]; then
+    JIT_CLOCK="-k 1"
+fi
+
+# A container's binaries are not at the recorded paths when viewed from the host, so
+# perf is pointed at a filesystem root to resolve them under.
+SYMFS_ARG=""
+if [ -n "$symfs" ]; then
+    SYMFS_ARG="--symfs $symfs"
+    echo "########## symfs ##########"
+    echo "$symfs"
+fi
+
+# Frequency mode retunes the period on every sample, which some kernels get badly wrong
+# for precise events. A fixed period sized from the CPU's peak clock avoids that.
+khz=$(cat /sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq 2>/dev/null || true)
+if ! [[ "$khz" =~ ^[0-9]+$ ]]; then
+    khz=$(awk -F: '/^cpu MHz/ { printf "%d", $2 * 1000; exit }' /proc/cpuinfo 2>/dev/null || true)
+fi
+if ! [[ "$khz" =~ ^[0-9]+$ ]] || [ "$khz" -eq 0 ]; then
+    khz=2000000
+fi
+SAMPLE_PERIOD=$(( khz * 1000 / frequency ))
+[ "$SAMPLE_PERIOD" -gt 0 ] || SAMPLE_PERIOD=1
+echo "########## sample_period ##########"
+echo "$SAMPLE_PERIOD"
+
+PERF_EVENT=""
+for sfx in $SUFFIXES; do
+    sfx="${sfx//\'/}"
+    candidate="${BASE}${sfx}"
+    if "$PERF_CMD" record -e "$candidate" -c "$SAMPLE_PERIOD" -o "$WORKDIR/probe.data" -- sleep 0.1 >/dev/null 2>&1; then
+        PERF_EVENT="$candidate"
+        break
+    fi
+done
+if [ -z "$PERF_EVENT" ]; then
+    rm -f "$WORKDIR/probe.data"
+    echo "Error: no usable cycles event; cannot sample on this host" >&2
+    exit 1
+fi
+echo "########## perf_event ##########"
+echo "$PERF_EVENT"
+# perf can accept a :pp modifier yet record with less precision, so read back what it
+# got. evlist omits precise_ip when it is 0, which leaves the section empty.
+echo "########## precise_ip ##########"
+"$PERF_CMD" evlist -v -i "$WORKDIR/probe.data" 2>/dev/null | grep -oE 'precise_ip: [0-9]+' | head -1 | grep -oE '[0-9]+$' || true
+rm -f "$WORKDIR/probe.data"
+
+# Pass 1 - record
+if [ -n "$pids" ]; then
+    "$PERF_CMD" record -e "$PERF_EVENT" -c "$SAMPLE_PERIOD" $JIT_CLOCK -p "$pids" -o "$PERF_DATA" -- sleep "$duration" >/dev/null 2>&1 || true
+else
+    "$PERF_CMD" record -e "$PERF_EVENT" -c "$SAMPLE_PERIOD" $JIT_CLOCK -a -o "$PERF_DATA" -- sleep "$duration" >/dev/null 2>&1 || true
+fi
+if [ ! -s "$PERF_DATA" ]; then
+    echo "Error: perf record produced no data" >&2
+    exit 1
+fi
+
+# Fold JIT code into the recording as one annotatable ELF image per method. This needs a
+# jitdump from the runtime (for the JVM, -agentpath:libperf-jvmti.so at launch).
+if [ "$jit" = "true" ]; then
+    INJECTED="$WORKDIR/perf.jit.data"
+    echo "########## jit_inject ##########"
+    if "$PERF_CMD" inject --jit -i "$PERF_DATA" -o "$INJECTED" >/dev/null 2>&1 && [ -s "$INJECTED" ]; then
+        mv "$INJECTED" "$PERF_DATA"
+        echo "ok"
+    else
+        rm -f "$INJECTED"
+        echo "failed"
+    fi
+fi
+
+# Pass 1 - hot symbols
+REPORT_OUT="$WORKDIR/report.txt"
+# -t '|' delimits fields explicitly: comm, dso and symbol can all contain spaces (JVM
+# thread names, "[JIT] tid <n>", C++ signatures), so whitespace splitting mis-assigns them.
+PERIOD_OUT="$WORKDIR/report_period.txt"
+DROPPED_OUT="$WORKDIR/dropped.txt"
+: > "$DROPPED_OUT"
+"$PERF_CMD" report -i "$PERF_DATA" --stdio --no-children --sort comm,dso,sym -F period,sample,comm,dso,sym -t '|' $SYMFS_ARG > "$PERIOD_OUT" 2>/dev/null
+# A corrupt PEBS record (instruction address 0, or kernel-mode under a user-only event) can
+# carry a period large enough to swamp every real sample, so such rows are dropped and the
+# rest are re-percented from their raw periods.
+user_only=0
+case "${PERF_EVENT#*:}" in
+    "$PERF_EVENT" | *k*) ;;
+    *u*) user_only=1 ;;
+esac
+LC_ALL=C awk -F'|' -v user_only="$user_only" -v dropped="$DROPPED_OUT" '
+    function trim(s) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", s); return s }
+    function bogus(sym,  addr) {
+        if (user_only && sym ~ /^[[:space:]]*\[k\]/) return 1
+        addr = sym
+        sub(/^[[:space:]]*\[[a-zA-Z.?]\][[:space:]]*/, "", addr)
+        return trim(addr) ~ /^(0x)?0+$/
+    }
+    FNR == 1 { pass++ }
+    /^#/ {
+        if (!cp) for (i = 1; i <= NF; i++) {
+            h = trim($i); sub(/^#[[:space:]]*/, "", h)
+            col[h] = i
+            if (h == "Period") cp = i
+        }
+        if (pass == 2 && $0 !~ /Period/) print
+        next
+    }
+    !cp || !("Symbol" in col) || NF < 5 || trim($cp) !~ /^[0-9]+$/ { next }
+    pass == 1 {
+        p = trim($cp) + 0
+        if (bogus($col["Symbol"])) { drop_p += p; drop_n += ("Samples" in col) ? trim($col["Samples"]) : 1 } else keep_p += p
+        next
+    }
+    pass == 2 && keep_p > 0 && !bogus($col["Symbol"]) {
+        if (!hdr++) print "# Overhead|Command|Shared Object|Symbol"
+        printf " %.6f%%|%s|%s|%s\n", 100 * trim($cp) / keep_p, $col["Command"], $col["Shared Object"], $col["Symbol"]
+    }
+    END { if (drop_n > 0) printf "%d\t%.4f\n", drop_n, 100 * drop_p / (drop_p + keep_p) > dropped }
+' "$PERIOD_OUT" "$PERIOD_OUT" > "$REPORT_OUT"
+# Without a usable period column, fall back to perf's own percentages.
+if ! grep -q '%|' "$REPORT_OUT"; then
+    "$PERF_CMD" report -i "$PERF_DATA" --stdio --no-children --sort comm,dso,sym -t '|' $SYMFS_ARG > "$REPORT_OUT" 2>/dev/null
+    : > "$DROPPED_OUT"
+fi
+if [ -s "$DROPPED_OUT" ]; then
+    echo "########## dropped_samples ##########"
+    cat "$DROPPED_OUT"
+fi
+echo "########## perf_report ##########"
+cat "$REPORT_OUT"
+
+# Select the top N symbols by HOT% summed across comms, as perf lists a symbol once per
+# comm. Unresolved (stripped) symbols cannot be annotated but are reported with their
+# weight, not dropped, so the user sees which binaries need symbols.
+SYMLIST="$WORKDIR/symlist.tsv"
+UNRESOLVED="$WORKDIR/unresolved.tsv"
+: > "$SYMLIST"
+: > "$UNRESOLVED"
+LC_ALL=C awk -F'|' -v top="$top" -v unresolved="$UNRESOLVED" '
+    # Fields from perf report -t "|" are: " <pct>% ", comm, dso, "[x] <symbol>".
+    NF >= 4 && $1 ~ /[0-9]+\.[0-9]+%/ {
+        pct = $1
+        gsub(/[^0-9.]/, "", pct)
+
+        dso = $3
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", dso)
+
+        # The symbol field keeps the perf level marker, e.g. "[.] main". Drop it.
+        sym = $4
+        sub(/^[[:space:]]*\[[a-zA-Z.?]\][[:space:]]*/, "", sym)
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", sym)
+        if (sym == "" || dso == "") next
+
+        # Pseudo-DSOs with no on-disk image, mappings whose file is gone, and symbols
+        # perf could not resolve. Kernel mappings are excluded: perf can annotate those
+        # when kallsyms or a vmlinux is available.
+        unannotatable = (dso == "[vdso]" || dso == "[vsyscall]" || dso == "[unknown]" || \
+                         dso ~ /^\[JIT\]/ || dso ~ /\(deleted\)$/ || sym ~ /^0x[0-9a-fA-F]+$/)
+        # Unannotatable rows (a JVM emits thousands) do not consume the --top budget, but
+        # their weight is still recorded for coverage.
+        if (unannotatable) {
+            if (unres_n < top * 4) {
+                print pct "\t" dso "\t" sym > unresolved
+                unres_n++
+            }
+            next
+        }
+        k = dso "\t" sym
+        if (!(k in hot)) order[++n] = k
+        hot[k] += pct
+    }
+    END { for (i = 1; i <= n; i++) printf "%.4f\t%s\n", hot[order[i]], order[i] }
+' "$REPORT_OUT" | LC_ALL=C sort -s -t "$(printf '\t')" -k1,1nr | head -n "$top" | cut -f2- > "$SYMLIST"
+
+if [ -s "$UNRESOLVED" ]; then
+    echo "########## unresolved ##########"
+    cat "$UNRESOLVED"
+fi
+
+# Pass 2 - annotate each hot symbol. Workers write to their own file so that output
+# cannot interleave, then results are emitted in rank order.
+annotate_one() {
+    local idx="$1" dso="$2" sym="$3"
+    {
+        echo "sym=$sym"
+        echo "dso=$dso"
+        DEBUGINFOD_URLS="" timeout 60 "$PERF_CMD" annotate -i "$PERF_DATA" --stdio --no-source \
+            --symbol="$sym" --dso="$dso" $SYMFS_ARG 2>/dev/null || true
+    } > "$WORKDIR/ann_$idx.txt"
+}
+
+i=0
+while IFS=$'\t' read -r dso sym; do
+    annotate_one "$i" "$dso" "$sym" &
+    i=$((i+1))
+    if [ "$jobs" -gt 0 ] && [ $((i % jobs)) -eq 0 ]; then
+        wait
+    fi
+done < "$SYMLIST"
+wait
+
+total=$i
+j=0
+while [ "$j" -lt "$total" ]; do
+    if [ -s "$WORKDIR/ann_$j.txt" ]; then
+        echo "########## annotate_$j ##########"
+        cat "$WORKDIR/ann_$j.txt"
+    fi
+    j=$((j+1))
+done
+
+# Pass 3 - stripped binaries. perf reports their samples as raw addresses, so each sampled
+# instruction is looked up in a full disassembly instead.
+STRIPPED_ADDRS="$WORKDIR/stripped_addrs.tsv"
+LC_ALL=C awk -F'|' '
+    NF >= 4 && $1 ~ /[0-9]+\.[0-9]+%/ {
+        dso = $3
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", dso)
+        sym = $4
+        sub(/^[[:space:]]*\[[a-zA-Z.?]\][[:space:]]*/, "", sym)
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", sym)
+        if (dso == "" || dso ~ /^\[/) next
+        if (sym !~ /^0x[0-9a-fA-F]+$/) next
+        addr = tolower(substr(sym, 3))
+        sub(/^0+/, "", addr)
+        if (addr == "") addr = "0"
+        print dso "\t" addr
+    }
+' "$REPORT_OUT" | LC_ALL=C sort -u > "$STRIPPED_ADDRS"
+
+if [ -s "$STRIPPED_ADDRS" ] && command -v objdump >/dev/null 2>&1; then
+    # perf names a DSO by its basename; -v gives the full path. A basename shared by two
+    # paths is ambiguous, so it is skipped and stays in the unannotatable list.
+    STRIPPED_DSOS="$WORKDIR/stripped_dsos.tsv"
+    "$PERF_CMD" report -v -i "$PERF_DATA" --stdio --no-children --sort dso -t '|' $SYMFS_ARG 2>/dev/null \
+        | LC_ALL=C awk -F'|' -v addrs="$STRIPPED_ADDRS" '
+            BEGIN { while ((getline l < addrs) > 0) { split(l, f, "\t"); want[f[1]] = 1 } }
+            NF >= 2 && $1 ~ /[0-9]+\.[0-9]+%/ {
+                p = $2
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "", p)
+                if (p !~ /^\//) next
+                b = p
+                sub(/.*\//, "", b)
+                if (!(b in want) || seen[b, p]++) next
+                n[b]++
+                path[b] = p
+            }
+            END { for (b in path) if (n[b] == 1) print b "\t" path[b] }
+        ' > "$STRIPPED_DSOS"
+
+    # A library unlinked after loading, as JNI loaders do, is still mapped by its process;
+    # map_files hands back the original file while that process lives.
+    : "${PROC_ROOT:=/proc}"
+    copy_deleted() {
+        local path="$1" out="$2" maps range
+        for maps in "$PROC_ROOT"/[0-9]*/maps; do
+            range=$(LC_ALL=C awk -v p="$path" '{ n = index($0, "/"); if (n && substr($0, n) == p) { print $1; exit } }' "$maps" 2>/dev/null)
+            if [ -n "$range" ] && cp "${maps%/maps}/map_files/$range" "$out" 2>/dev/null; then
+                return 0
+            fi
+        done
+        return 1
+    }
+
+    # The frame-pointer walk is ported from the reference: a mov %rsp,%rbp opens a region,
+    # and leave, ret or pop %rbp closes it. Only sampled addresses are emitted.
+    disasm_one() {
+        local idx="$1" dso="$2" path="$3"
+        local file="${symfs}${path}"
+        local segs="$WORKDIR/segs_$idx.txt"
+        case "$path" in
+            *" (deleted)")
+                file="$WORKDIR/deleted_$idx.so"
+                copy_deleted "$path" "$file" || return 0
+                ;;
+        esac
+        [ -f "$file" ] || return 0
+        # perf's raw addresses are file offsets; objdump's are link-time vaddrs. They differ
+        # in a non-PIE executable, so objdump addresses are translated via LOAD segments.
+        timeout 30 readelf -lW "$file" 2>/dev/null | awk '$1 == "LOAD" { print $2, $3, $5 }' > "$segs"
+        {
+            echo "dso=$dso"
+            timeout 120 objdump -d --no-show-raw-insn "$file" 2>/dev/null | LC_ALL=C awk -v want="$dso" -v addrs="$STRIPPED_ADDRS" -v segs="$segs" '
+                function hex2num(s,  n, i) {
+                    s = tolower(s)
+                    sub(/^0x/, "", s)
+                    n = 0
+                    for (i = 1; i <= length(s); i++) n = n * 16 + index("0123456789abcdef", substr(s, i, 1)) - 1
+                    return n
+                }
+                function num2hex(n,  s) {
+                    if (n == 0) return "0"
+                    s = ""
+                    while (n > 0) { s = substr("0123456789abcdef", n % 16 + 1, 1) s; n = int(n / 16) }
+                    return s
+                }
+                BEGIN {
+                    while ((getline l < addrs) > 0) {
+                        split(l, f, "\t")
+                        if (f[1] == want) hot[f[2]] = 1
+                    }
+                    while ((getline l < segs) > 0) {
+                        split(l, f, " ")
+                        nseg++
+                        soff[nseg] = hex2num(f[1]); svaddr[nseg] = hex2num(f[2]); ssize[nseg] = hex2num(f[3])
+                    }
+                    fp = 0
+                }
+                /^[[:space:]]+[0-9a-f]+:/ {
+                    line = $0
+                    sub(/^[[:space:]]+/, "", line)
+                    c = index(line, ":")
+                    addr = substr(line, 1, c - 1)
+                    insn = substr(line, c + 1)
+                    gsub(/^[[:space:]]+|[[:space:]]+$/, "", insn)
+                    if (insn == "") next
+                    key = addr
+                    sub(/^0+/, "", key)
+                    if (key == "") key = "0"
+                    a = hex2num(addr)
+                    for (s = 1; s <= nseg; s++) {
+                        if (a >= svaddr[s] && a < svaddr[s] + ssize[s]) { key = num2hex(a - svaddr[s] + soff[s]); break }
+                    }
+                    if (insn ~ /mov[bwlq]?[[:space:]]+%rsp,[[:space:]]*%rbp/) fp = 1
+                    if (key in hot) print key "\t" fp "\t" insn
+                    if (insn ~ /^(leave|ret)/ || insn ~ /pop[bwlq]?[[:space:]]+%rbp/) fp = 0
+                }
+            '
+        } > "$WORKDIR/strip_$idx.txt"
+    }
+
+    i=0
+    while IFS=$'\t' read -r dso path; do
+        disasm_one "$i" "$dso" "$path" &
+        i=$((i+1))
+        if [ "$jobs" -gt 0 ] && [ $((i % jobs)) -eq 0 ]; then
+            wait
+        fi
+    done < "$STRIPPED_DSOS"
+    wait
+
+    total=$i
+    j=0
+    while [ "$j" -lt "$total" ]; do
+        if [ -s "$WORKDIR/strip_$j.txt" ]; then
+            echo "########## stripped_$j ##########"
+            cat "$WORKDIR/strip_$j.txt"
+        fi
+        j=$((j+1))
+    done
+fi
+
+rm -rf "$WORKDIR"
+`,
+		Architectures: []string{"x86_64"},
+		Superuser:     true,
+		Sequential:    true,
+		Depends:       []string{"perf"},
 	},
 }

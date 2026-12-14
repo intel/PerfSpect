@@ -1,0 +1,13 @@
+ Percent |	Source code & Disassembly of x for cycles:upp (100 samples, percent: local period)
+---------------------------------------------------------------
+         :
+         : 5    0000000000001000 <prefix>:
+    0.00 :   1000:   endbr64
+    0.00 :   1004:   push   %rbp
+    0.00 :   1005:   mov    %rsp,%rbp
+   20.00 :   1008:   prefetcht0 0x40(%rsp)
+   20.00 :   100d:   lock xadd %eax,-0x8(%rbp)
+   20.00 :   1012:   lock incl -0xc(%rbp)
+   20.00 :   1016:   lock cmpxchg %rcx,0x10(%rsp)
+   20.00 :   101c:   mov    %rax,%rbx
+    0.00 :   101f:   ret

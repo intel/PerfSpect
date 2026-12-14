@@ -1,0 +1,20 @@
+ Percent |	Source code & Disassembly of x for cycles:upp (100 samples, percent: local period)
+---------------------------------------------------------------
+         :
+         : 5    0000000000001000 <canary_rbp>:
+    0.00 :   1000:   endbr64
+    0.00 :   1004:   push   %rbp
+    0.00 :   1005:   mov    %rsp,%rbp
+    0.00 :   1008:   push   %rbx
+    0.00 :   1009:   sub    $0x58,%rsp
+   10.00 :   100d:   mov    %fs:0x28,%rax
+   10.00 :   1016:   mov    %rax,-0x18(%rbp)
+   30.00 :   101a:   mov    %r12,-0x20(%rbp)
+   10.00 :   101e:   mov    -0x28(%rbp),%r13
+   20.00 :   1022:   imul   %rcx,%rax
+   10.00 :   1026:   mov    -0x18(%rbp),%rdx
+   10.00 :   102a:   sub    %fs:0x28,%rdx
+    0.00 :   1033:   jne    1040
+    0.00 :   1035:   mov    -0x8(%rbp),%rbx
+    0.00 :   1039:   leave
+    0.00 :   103a:   ret

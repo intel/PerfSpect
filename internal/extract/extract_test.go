@@ -5,7 +5,9 @@ package extract
 
 import (
 	"reflect"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestGetSectionsFromOutput(t *testing.T) {
@@ -69,6 +71,19 @@ Content B1`,
 				"Section B": "Content B1\n",
 			},
 		},
+		{
+			name: "Repeated header appends to the section",
+			output: `########## Section A ##########
+Content A1
+########## Section B ##########
+Content B1
+########## Section A ##########
+Content A2`,
+			want: map[string]string{
+				"Section A": "Content A1\nContent A2\n",
+				"Section B": "Content B1\n",
+			},
+		},
 	}
 
 	for _, tt := range tests {
@@ -78,6 +93,31 @@ Content B1`,
 				t.Errorf("getSectionsFromOutput() = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+// A multi-megabyte section, like perf report on a JIT-heavy host, must parse in linear
+// time; building it with string += took minutes.
+func TestGetSectionsFromOutputLargeSection(t *testing.T) {
+	line := strings.Repeat("x", 99)
+	const lines = 50000
+	var b strings.Builder
+	b.WriteString("########## big ##########\n")
+	for range lines {
+		b.WriteString(line + "\n")
+	}
+	b.WriteString("########## small ##########\nend")
+
+	start := time.Now()
+	got := GetSectionsFromOutput(b.String())
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Errorf("parsing took %v, want well under 5s", elapsed)
+	}
+	if want := lines * (len(line) + 1); len(got["big"]) != want {
+		t.Errorf("big section is %d bytes, want %d", len(got["big"]), want)
+	}
+	if got["small"] != "end\n" {
+		t.Errorf("small section = %q, want %q", got["small"], "end\n")
 	}
 }
 
