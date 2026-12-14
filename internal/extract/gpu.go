@@ -17,6 +17,7 @@ import (
 // references:
 //   https://pci-ids.ucw.cz/read/PC/8086
 //   https://dgpu-docs.intel.com/devices/hardware-table.html
+//   https://github.com/intel/compute-runtime/blob/master/shared/source/dll/devices/devices_base.inl
 //
 //   The devid field will be interpreted as a regular expression.
 
@@ -75,47 +76,47 @@ var GPUDefinitions = []GPUDefinition{
 		DevID: "(4F80|4F81|4F82)",
 	},
 	{
-		Model: "Intel® Arc ™ A770M Graphics",
+		Model: "Intel® Arc™ A770M Graphics",
 		MfgID: "8086",
 		DevID: "5690",
 	},
 	{
-		Model: "Intel® Arc ™ A730M Graphics (Alchemist)",
+		Model: "Intel® Arc™ A730M Graphics (Alchemist)",
 		MfgID: "8086",
 		DevID: "5691",
 	},
 	{
-		Model: "Intel® Arc ™ A550M Graphics (Alchemist)",
+		Model: "Intel® Arc™ A550M Graphics (Alchemist)",
 		MfgID: "8086",
 		DevID: "5692",
 	},
 	{
-		Model: "Intel® Arc ™ A370M Graphics (Alchemist)",
+		Model: "Intel® Arc™ A370M Graphics (Alchemist)",
 		MfgID: "8086",
 		DevID: "5693",
 	},
 	{
-		Model: "Intel® Arc ™ A350M Graphics (Alchemist)",
+		Model: "Intel® Arc™ A350M Graphics (Alchemist)",
 		MfgID: "8086",
 		DevID: "5694",
 	},
 	{
-		Model: "Intel® Arc ™ A770 Graphics",
+		Model: "Intel® Arc™ A770 Graphics",
 		MfgID: "8086",
 		DevID: "56A0",
 	},
 	{
-		Model: "Intel® Arc ™ A750 Graphics (Alchemist)",
+		Model: "Intel® Arc™ A750 Graphics (Alchemist)",
 		MfgID: "8086",
 		DevID: "56A1",
 	},
 	{
-		Model: "Intel® Arc ™ A380 Graphics (Alchemist)",
+		Model: "Intel® Arc™ A380 Graphics (Alchemist)",
 		MfgID: "8086",
 		DevID: "56A5",
 	},
 	{
-		Model: "Intel® Arc ™ A310 Graphics (Alchemist)",
+		Model: "Intel® Arc™ A310 Graphics (Alchemist)",
 		MfgID: "8086",
 		DevID: "56A6",
 	},
@@ -133,6 +134,46 @@ var GPUDefinitions = []GPUDefinition{
 		Model: "Intel® Data Center GPU Flex 170V",
 		MfgID: "8086",
 		DevID: "56C2",
+	},
+	{
+		Model: "CRI",
+		MfgID: "8086",
+		DevID: "(674C|674D|674E|674F|6750|6751|6754|6755|6756)",
+	},
+	{
+		Model: "Intel® Arc™ B580 Graphics (Battlemage)",
+		MfgID: "8086",
+		DevID: "(E209|E20B)",
+	},
+	{
+		Model: "Intel® Arc™ B570 Graphics (Battlemage)",
+		MfgID: "8086",
+		DevID: "E20C",
+	},
+	{
+		Model: "Intel® Arc™ Pro B60 Graphics (Battlemage)",
+		MfgID: "8086",
+		DevID: "E211",
+	},
+	{
+		Model: "Intel® Arc™ Pro B50 Graphics (Battlemage)",
+		MfgID: "8086",
+		DevID: "E212",
+	},
+	{
+		Model: "Intel® Arc™ Pro B65 Graphics (Battlemage)",
+		MfgID: "8086",
+		DevID: "E222",
+	},
+	{
+		Model: "Intel® Arc™ Pro B70 Graphics (Battlemage)",
+		MfgID: "8086",
+		DevID: "E223",
+	},
+	{
+		Model: "BMG",
+		MfgID: "8086",
+		DevID: "(E202|E20D|E210|E215|E216|E220|E221)",
 	},
 }
 
@@ -154,12 +195,12 @@ func GPUInfoFromOutput(outputs map[string]script.ScriptOutput) []GPU {
 		// Find GPU in GPU defs, note the model
 		var model string
 		for _, intelGPU := range GPUDefinitions {
-			if gpu[idxMfgID] == intelGPU.MfgID {
-				model = intelGPU.Model
-				break
+			if !strings.EqualFold(gpu[idxMfgID], intelGPU.MfgID) {
+				continue
 			}
-			re := regexp.MustCompile(intelGPU.DevID)
-			if re.FindString(gpu[idxDevID]) != "" {
+			// match the whole device ID, ignoring case and leading zeros
+			re := regexp.MustCompile(`(?i)^0*(?:` + intelGPU.DevID + `)$`)
+			if re.MatchString(gpu[idxDevID]) {
 				model = intelGPU.Model
 				break
 			}
