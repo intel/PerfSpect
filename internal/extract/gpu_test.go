@@ -26,10 +26,10 @@ pci@0000:08:00.0                display        ASPEED Graphics Family [1A03:2010
 	gpus := GPUInfoFromOutput(outputs)
 	want := []string{
 		"ATS-P",
-		"Intel® Arc ™ B580 Graphics (Battlemage)",
+		"Intel® Arc™ B580 Graphics (Battlemage)",
 		"BMG",
 		"CRI",
-		"Intel® Arc ™ A770 Graphics",
+		"Intel® Arc™ A770 Graphics",
 		"Unknown Intel",
 		"Unknown",
 	}
