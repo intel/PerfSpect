@@ -1230,103 +1230,66 @@ done
 	FrequencyBenchmarkScriptName: {
 		Name:          FrequencyBenchmarkScriptName,
 		Architectures: []string{cpus.X86Architecture},
-		ScriptTemplate: `# Function to expand a range of numbers, e.g. "0-24", into an array of numbers
-expand_range() {
-    local range=$1
-    local expanded=()
-    IFS=',' read -ra parts <<< "$range"
-    for part in "${parts[@]}"; do
-        if [[ $part == *-* ]]; then
-            IFS='-' read -ra limits <<< "$part"
-            for ((i=${limits[0]}; i<=${limits[1]}; i++)); do
-                expanded+=("$i")
-            done
-        else
-            expanded+=("$part")
-        fi
-    done
-    echo "${expanded[@]}"
-}
-
-num_cores_per_socket=$( lscpu | grep -E 'Core\(s\) per socket:' | head -1 | awk '{print $4}' )
-# echo "Number of cores per socket: $num_cores_per_socket"
+		ScriptTemplate: `num_cores_per_socket=$( lscpu | grep -E 'Core\(s\) per socket:' | head -1 | awk '{print $4}' )
 family=$(lscpu | grep -E '^CPU family:' | awk '{print $3}')
 model=$(lscpu | grep -E '^Model:' | awk '{print $2}')
 
-# if GNR or CWF (family 6, model 173 or 221), we need to interleave the core-ids across dies
-if [ $family -eq 6 ] && { [ $model -eq 173 ] || [ $model -eq 221 ]; }; then
-    # count the total number of compute dies
-    output=$(pcm-tpmi 2 0x10 -d -b 26:26)
-    compute_die_count=0
-    while read -r line; do
-        if [[ $line == *"entry"* && $line == *"instance"* && $line == *"value 0"* ]]; then
-            compute_die_count=$((compute_die_count + 1))
+# one logical CPU per physical core, skipping SMT siblings, on the socket that
+# holds the first online CPU (normally socket 0)
+cores=($(awk -F': *' '
+    /^processor/   { p = $2 }
+    /^physical id/ { s = $2; if (s0 == "") s0 = s }
+    /^core id/     { if (s == s0 && !seen[$2]++) print p }
+' /proc/cpuinfo | sort -n))
+
+# if GNR or CWF (family 6, model 173 or 221), order cores round robin across
+# compute dies, identified by PM_DOMAIN_ID (MSR 0x54 bits [15:11])
+if [ ${#cores[@]} -gt 0 ] && [ "$family" -eq 6 ] && { [ "$model" -eq 173 ] || [ "$model" -eq 221 ]; }; then
+    declare -A domain_cpus # PM_DOMAIN_ID -> space-separated logical CPUs
+    msr_ok=1
+    for cpu in "${cores[@]}"; do
+        if ! val=$(rdmsr -p "$cpu" 0x54 2>/dev/null); then
+            msr_ok=0
+            break
         fi
-    done <<< "$output"
-    if [ $compute_die_count -eq 0 ]; then
-        echo "Error: Failed to get compute die count from pcm-tpmi output" >&2
-        exit 1
-    fi
-    # echo "Number of compute dies: $compute_die_count"
-    num_sockets=$(lscpu | grep -E '^Socket\(s\):' | awk '{print $2}')
-    if [ $num_sockets -eq 0 ]; then
-        echo "Error: Failed to get number of sockets" >&2
-        exit 1
-    fi
-    # echo "Number of sockets: $num_sockets"
-    dies_per_socket=$(( compute_die_count / num_sockets ))
-    # echo "Number of dies per socket: $dies_per_socket"
-    cores_per_die=$((num_cores_per_socket / dies_per_socket))
-    # echo "Number of cores per die: $cores_per_die"
-
-    # Array to hold the expanded core lists for each die
-    declare -a core_lists
-
-    # Loop through each die in the first socket and expand the core IDs
-    for ((i=0; i<dies_per_socket; i++)); do
-        core_range_start=$((i * cores_per_die))
-        core_range_end=$((core_range_start + cores_per_die - 1))
-        core_range="$core_range_start-$core_range_end"
-        # echo "Core range for die $i: $core_range"
-        core_list=$(expand_range "$core_range")
-        core_lists+=("$core_list")
+        domain=$(( (16#$val >> 11) & 0x1F ))
+        domain_cpus[$domain]+="$cpu "
     done
-
-    # Interleave the core IDs from each die
-    interleaved_cores=()
-    max_length=0
-
-    # Find the maximum length of the core lists
-    for core_list in "${core_lists[@]}"; do
-        core_array=($core_list)
-        if (( ${#core_array[@]} > max_length )); then
-            max_length=${#core_array[@]}
-        fi
-    done
-
-    # Interleave the core IDs
-    for ((i=0; i<max_length; i++)); do
-        for core_list in "${core_lists[@]}"; do
-            core_array=($core_list)
-            if (( i < ${#core_array[@]} )); then
-                interleaved_cores+=("${core_array[i]}")
-            fi
+    if [ $msr_ok -eq 1 ]; then
+        buckets=()
+        for domain in $(printf '%s\n' "${!domain_cpus[@]}" | sort -n); do
+            buckets+=("${domain_cpus[$domain]}")
         done
-    done
+        # take the i-th core from each domain in turn
+        interleaved_cores=()
+        for ((i=0; ${#interleaved_cores[@]} < ${#cores[@]}; i++)); do
+            for bucket in "${buckets[@]}"; do
+                bucket_array=($bucket)
+                if (( i < ${#bucket_array[@]} )); then
+                    interleaved_cores+=("${bucket_array[i]}")
+                fi
+            done
+        done
+        cores=("${interleaved_cores[@]}")
+    else
+        echo "Warning: unable to read PM_DOMAIN_ID from MSR 0x54, using sequential core order" >&2
+    fi
+fi
 
-    # Form the interleaved core IDs into a comma-separated list
-    interleaved_core_list=$(IFS=,; echo "${interleaved_cores[*]}")
-    # echo "Interleaved core IDs: $interleaved_core_list"
-    cpu_ids="--cpuids=$interleaved_core_list"
+if [ ${#cores[@]} -gt 0 ]; then
+    max_threads=${#cores[@]}
+    cpu_ids="--cpuids=$(IFS=,; echo "${cores[*]}")"
 else
+    max_threads=$num_cores_per_socket
     cpu_ids=""
 fi
 
-avx-turbo --min-threads=1 --max-threads=$num_cores_per_socket --test scalar_iadd,avx256_fma,avx512_fma --iters=100000 $cpu_ids
+echo "avx-turbo cpu_ids: ${cpu_ids:-<none>}" >&2
+avx-turbo --min-threads=1 --max-threads=$max_threads --test scalar_iadd,avx256_fma,avx512_fma --iters=100000 $cpu_ids
 `,
 		Superuser:  true,
 		Lkms:       []string{"msr"},
-		Depends:    []string{"avx-turbo", "pcm-tpmi"},
+		Depends:    []string{"avx-turbo", "rdmsr"},
 		Sequential: true,
 	},
 	PowerBenchmarkScriptName: {
