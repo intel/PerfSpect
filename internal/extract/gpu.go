@@ -187,10 +187,11 @@ type GPU struct {
 // GPUInfoFromOutput returns GPU information from lshw output.
 func GPUInfoFromOutput(outputs map[string]script.ScriptOutput) []GPU {
 	gpus := []GPU{}
-	gpusLshw := ValsArrayFromRegexSubmatch(outputs[script.LshwScriptName].Stdout, `^pci.*?\s+display\s+(\w+).*?\s+\[(\w+):(\w+)]$`)
-	idxMfgName := 0
-	idxMfgID := 1
-	idxDevID := 2
+	gpusLshw := ValsArrayFromRegexSubmatch(outputs[script.LshwScriptName].Stdout, `^pci.*?\s+(display|generic)\s+(\w+).*?\s+\[(\w+):(\w+)]$`)
+	idxClass := 0
+	idxMfgName := 1
+	idxMfgID := 2
+	idxDevID := 3
 	for _, gpu := range gpusLshw {
 		// Find GPU in GPU defs, note the model
 		var model string
@@ -206,6 +207,10 @@ func GPUInfoFromOutput(outputs map[string]script.ScriptOutput) []GPU {
 			}
 		}
 		if model == "" {
+			// some known GPUs report as "generic"; skip other generic devices
+			if gpu[idxClass] == "generic" {
+				continue
+			}
 			if gpu[idxMfgID] == "8086" {
 				model = "Unknown Intel"
 			} else {
